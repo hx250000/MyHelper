@@ -108,13 +108,55 @@ class KnowledgeChatPromptTest {
         assertTrue(text.contains("来源：guide.md\n入门概要\n---\n没有来源信息的片段\n---\n来源：computer-network-kb.md"));
     }
 
+    @Test
+    void includesRelevantHistoryAsPromptContextWithoutExposingItAsAKnowledgeReference() {
+        var model = mock(ChatModel.class);
+        when(model.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("测试回复")))));
+        var service = new AiService(model, new ChatContextBudget(2048));
+        var memory = List.of(new Document("用户：之前问了配置方式\n助手：之前给出的配置步骤"));
+
+        var result = service.chat(List.of(), "继续解释配置", List.of(), memory);
+
+        var captor = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).call(captor.capture());
+        var promptText = captor.getValue().getInstructions().getLast().getText();
+        assertTrue(promptText.contains("当前问题：\n继续解释配置"));
+        assertTrue(promptText.contains("相关历史对话（仅供当前问题参考）"));
+        assertTrue(promptText.contains("之前给出的配置步骤"));
+        assertEquals(List.of(), result.references());
+    }
+
+    @Test
+    void skipsOversizedHistoryHitsAndKeepsThePromptWithinBudget() {
+        int limit = 512;
+        var budget = new ChatContextBudget(limit);
+        var model = mock(ChatModel.class);
+        when(model.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("测试回复")))));
+        var service = new AiService(model, budget);
+        var historyReferences = List.of(
+                new Document("oversized".repeat(1500)),
+                new Document("用户：之前询问部署\n助手：使用本地配置文件"));
+
+        service.chat(List.of(), "如何配置？", List.of(), historyReferences);
+
+        var captor = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).call(captor.capture());
+        var promptText = captor.getValue().getInstructions().getLast().getText();
+        assertFalse(promptText.contains("oversized"));
+        assertTrue(promptText.contains("使用本地配置文件"));
+        assertTrue(budget.estimateMessage(promptText) <= limit);
+    }
+
     private static Prompt send(String question, List<Document> results, List<MessageResponse> history,
                                ChatContextBudget budget, KnowledgeReference... expectedReferences) throws Exception {
         var messages = mock(MessageService.class);
         var vectorStore = mock(VectorStore.class);
         var model = mock(ChatModel.class);
         var knowledge = new KnowledgeService(vectorStore);
-        var service = new ChatService(messages, new AiService(model, budget), Optional.of(knowledge));
+        var service = new ChatService(messages, new AiService(model, budget), Optional.of(knowledge),
+                mock(ConversationHistorySearchService.class));
         when(messages.saveUserMessage("user-1", 10L, question)).thenReturn(message(41L, "user", question));
         when(messages.getModelHistory("user-1", 10L, 41L, 15L)).thenReturn(history);
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(results);

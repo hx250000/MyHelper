@@ -48,6 +48,8 @@ myhelper:
   chat:
     # 应用侧的估算输入上限；按模型窗口为回复和误差留出余量后配置。
     max-input-tokens: ${CHAT_MAX_INPUT_TOKENS:8192}
+    # 同一 embedding 地址及模型名背后的模型发生变化时，增加此版本以使旧向量失效。
+    history-embedding-cache-version: ${CHAT_HISTORY_EMBEDDING_CACHE_VERSION:1}
   knowledge:
     enabled: ${KNOWLEDGE_ENABLED:false}
     upload-enabled: ${KNOWLEDGE_UPLOAD_ENABLED:false}

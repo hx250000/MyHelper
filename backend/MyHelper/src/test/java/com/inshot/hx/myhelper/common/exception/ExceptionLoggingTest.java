@@ -20,11 +20,12 @@ import com.inshot.hx.myhelper.repository.ConversationRepository;
 import com.inshot.hx.myhelper.repository.MessageRepository;
 import com.inshot.hx.myhelper.repository.UserRepository;
 import com.inshot.hx.myhelper.service.AiService;
-import com.inshot.hx.myhelper.tools.ChatContextBudget;
 import com.inshot.hx.myhelper.service.ChatService;
+import com.inshot.hx.myhelper.service.ConversationHistorySearchService;
 import com.inshot.hx.myhelper.service.ConversationService;
 import com.inshot.hx.myhelper.service.MessageService;
 import com.inshot.hx.myhelper.service.UserService;
+import com.inshot.hx.myhelper.tools.ChatContextBudget;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -184,7 +185,8 @@ class ExceptionLoggingTest {
     @Test
     void chatLogsInvalidIdAndConcurrentSendAndStillReleasesBusyState() {
         var messages = mock(MessageService.class);
-        var service = new ChatService(messages, mock(AiService.class), Optional.empty());
+        var service = new ChatService(messages, mock(AiService.class), Optional.empty(),
+                mock(ConversationHistorySearchService.class));
         assertLogged(BusinessException.class, () -> service.sendMessage(new SendMessageRequest("user-1", 0L, "hi")),
                 ChatService.class, Level.WARN, "会话 ID 必须为正整数", "conversationId=0");
         var request = new SendMessageRequest("user-1", 10L, "hi");

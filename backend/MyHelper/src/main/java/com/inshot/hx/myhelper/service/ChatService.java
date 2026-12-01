@@ -6,12 +6,11 @@ import com.inshot.hx.myhelper.dto.request.SendMessageRequest;
 import com.inshot.hx.myhelper.dto.response.MessageResponse;
 import com.inshot.hx.myhelper.dto.response.SendMessageResponse;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.document.Document;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,65 +21,67 @@ public class ChatService {
 
     private final MessageService messageService;
     private final AiService aiService;
-    private final Optional<KnowledgeService> knowledgeService;
+    private final ChatContextService chatContextService;
 
-    private final long MAXROUND=15;
+    private final Set<Long> busyConversations = ConcurrentHashMap.newKeySet();
 
-    private Set<Long> busyConversations = ConcurrentHashMap.newKeySet();
-
-    public ChatService(MessageService messageService, AiService aiService, Optional<KnowledgeService> knowledgeService) {
+    @Autowired
+    public ChatService(MessageService messageService, AiService aiService, ChatContextService chatContextService) {
         this.messageService = messageService;
         this.aiService = aiService;
-        this.knowledgeService = knowledgeService;
+        this.chatContextService = chatContextService;
+    }
+
+    /** 兼容直接构造调用方；Spring 使用独立注入的上下文服务。 */
+    public ChatService(MessageService messageService, AiService aiService,
+                       Optional<KnowledgeService> knowledgeService,
+                       ConversationHistorySearchService historySearchService) {
+        this(messageService, aiService, new ChatContextService(messageService, knowledgeService, historySearchService));
     }
 
     /** 单轮同步发送；数据库操作各自提交，模型调用期间不持有数据库事务。 */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SendMessageResponse sendMessage(SendMessageRequest request) {
-        var conversationId=request.conversationId();
+        var conversationId = request.conversationId();
         if (conversationId == null || conversationId < 1) {
             log.warn("发送消息失败：会话 ID 必须为正整数，userId={}, conversationId={}",
                     request.userId(), conversationId);
-            throw new BusinessException(
-                    ResultCode.BAD_REQUEST, "会话 ID 必须为正整数");
+            throw new BusinessException(ResultCode.BAD_REQUEST, "会话 ID 必须为正整数");
         }
-        //使用set存放目前未完成的对话
+
         if (!busyConversations.add(conversationId)) {
             log.warn("发送消息失败：该会话上一轮回复尚未完成，拒绝并发发送，userId={}, conversationId={}",
                     request.userId(), conversationId);
-            throw new BusinessException(
-                    ResultCode.CONFLICT, "本轮对话未完成，请等待对话完成后发送");
+            throw new BusinessException(ResultCode.CONFLICT, "本轮对话未完成，请等待对话完成后发送");
         }
-        log.info("对话{}加入忙列表...",conversationId);
-
-        var userContent=request.content();
-        var userId=request.userId();
-        log.info("对话：{}，用户：{}发送消息,等待回复生成...", conversationId, userId);
-
-        try{
-            //校验输入以及估算token消耗
-            aiService.validateQuestion(userContent);
-            //提取用户输入信息、对话历史并发送给AI并接收回复
-            MessageResponse userMessage = messageService.saveUserMessage(userId, conversationId, userContent);
-            List<MessageResponse> conversationHistory=messageService.getModelHistory(userId,conversationId, userMessage.sequence(), MAXROUND);
-            List<Document> knowledgeSearched = knowledgeService.map(service -> {
-                var results = service.search(userMessage.content());
-                log.info("对话{}已完成知识库检索，检索到{}条相关知识", conversationId, results.size());
-                return results;
-            }).orElseGet(List::of);
-            var chatResult = aiService.chat(conversationHistory, userContent, knowledgeSearched);
-            var aiResponse = chatResult.response();
-            var assistantMessage = messageService.saveAssistantMessage(userId,
-                    conversationId, userMessage.id(), aiResponse.reply(), aiResponse.model(),
-                    aiResponse.usage() == null ? 0 : aiResponse.usage().completionTokens());
-            log.info("对话{}已完成AI回复，回复ID={}", conversationId, assistantMessage.id());
-            return new SendMessageResponse(userMessage, assistantMessage, chatResult.references());
-        }
-        //try成功与否都会执行，从忙列表中清除当前对话
-        finally {
+        log.info("对话{}进入处理中", conversationId);
+        try {
+            return processMessage(request);
+        } finally {
             busyConversations.remove(conversationId);
-            log.info("对话{}完成一次回复，移出忙列表",conversationId);
+            log.info("对话{}处理结束，已释放处理中状态", conversationId);
         }
+    }
 
+    private SendMessageResponse processMessage(SendMessageRequest request) {
+        var conversationId = request.conversationId();
+        var userId = request.userId();
+        var userContent = request.content();
+        log.info("对话：{}，用户：{}发送消息，开始生成回复", conversationId, userId);
+
+        aiService.validateQuestion(userContent);
+
+        // 先持久化当前问题，再以其序号为截止点读取此前已完成的问答。
+        MessageResponse userMessage = messageService.saveUserMessage(userId, conversationId, userContent);
+        var context = chatContextService.prepare(userId, userMessage);
+
+        var chatResult = aiService.chat(context.dialogueHistory(), userContent,
+                context.knowledge(), context.historyReferences());
+        var aiResponse = chatResult.response();
+        var assistantMessage = messageService.saveAssistantMessage(userId, conversationId, userMessage.id(),
+                aiResponse.reply(), aiResponse.model(),
+                aiResponse.usage() == null ? 0 : aiResponse.usage().completionTokens());
+        log.info("对话{}已完成AI回复，回复ID={}", conversationId, assistantMessage.id());
+        return new SendMessageResponse(userMessage, assistantMessage, chatResult.references());
     }
 }

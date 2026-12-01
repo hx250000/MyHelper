@@ -141,7 +141,8 @@ public class KnowledgeService {
                 .topK(5)//返回最相似的前5个文档
                 .similarityThreshold(0.6)//相似度阈值
                 .build();
-        List<Document> searchRes=vectorStore.similaritySearch(request);
+        List<Document> searchRes= new ArrayList<>();
+        searchRes = vectorStore.similaritySearch(request);
         return searchRes;
     }
 
