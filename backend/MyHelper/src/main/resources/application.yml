@@ -53,6 +53,7 @@ myhelper:
   knowledge:
     enabled: ${KNOWLEDGE_ENABLED:false}
     upload-enabled: ${KNOWLEDGE_UPLOAD_ENABLED:false}
+    embedding-index-version: ${KNOWLEDGE_EMBEDDING_INDEX_VERSION:1}
 
 management:
   endpoints:

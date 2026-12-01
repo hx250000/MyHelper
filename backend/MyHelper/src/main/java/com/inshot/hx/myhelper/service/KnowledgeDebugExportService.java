@@ -23,13 +23,13 @@ import java.util.Map;
 public class KnowledgeDebugExportService {
     private static final TypeReference<ApiResponse<DebugSnapshot>> SNAPSHOT_TYPE = new TypeReference<>() {};
 
-    private final KnowledgeService knowledgeService;
+    private final InternalKnowledgeService internalKnowledgeService;
     private final JsonMapper jsonMapper;
     private final Path outputPath;
 
-    public KnowledgeDebugExportService(KnowledgeService knowledgeService, JsonMapper jsonMapper,
-            @Value("${KNOWLEDGE_DEBUG_OUTPUT_PATH:}") String outputPath) {
-        this.knowledgeService = knowledgeService;
+    public KnowledgeDebugExportService(InternalKnowledgeService internalKnowledgeService, JsonMapper jsonMapper,
+                                       @Value("${KNOWLEDGE_DEBUG_OUTPUT_PATH:}") String outputPath) {
+        this.internalKnowledgeService = internalKnowledgeService;
         this.jsonMapper = jsonMapper;
         this.outputPath = (outputPath.isBlank() ? defaultOutputPath() : Path.of(outputPath))
                 .toAbsolutePath().normalize();
@@ -37,7 +37,7 @@ public class KnowledgeDebugExportService {
 
     /** 导出按来源合并；接口响应仍只反映当前进程的向量库。 */
     public synchronized ApiResponse<DebugSnapshot> export() throws IOException {
-        DebugSnapshot current = knowledgeService.getAllDocuments();
+        DebugSnapshot current = internalKnowledgeService.getAllDocuments();
         DebugSnapshot previous = readSnapshot();
         var idsBySource = new LinkedHashMap<>(previous.indexedIdsBySource());
         var entries = new LinkedHashMap<>(previous.vectorStore());

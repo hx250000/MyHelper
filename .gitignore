@@ -53,5 +53,4 @@ coverage/
 # else
 backend/MyHelper/docs/addition
 /backend/MyHelper/docs/migrations/*
-!/backend/MyHelper/docs/migrations/002-history-turn-embedding.sql
 postman/

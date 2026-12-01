@@ -32,13 +32,6 @@ public class ChatService {
         this.chatContextService = chatContextService;
     }
 
-    /** 兼容直接构造调用方；Spring 使用独立注入的上下文服务。 */
-    public ChatService(MessageService messageService, AiService aiService,
-                       Optional<KnowledgeService> knowledgeService,
-                       ConversationHistorySearchService historySearchService) {
-        this(messageService, aiService, new ChatContextService(messageService, knowledgeService, historySearchService));
-    }
-
     /** 单轮同步发送；数据库操作各自提交，模型调用期间不持有数据库事务。 */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public SendMessageResponse sendMessage(SendMessageRequest request) {

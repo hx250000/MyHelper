@@ -1,7 +1,7 @@
 package com.inshot.hx.myhelper;
 
 import com.inshot.hx.myhelper.service.ChatService;
-import com.inshot.hx.myhelper.service.KnowledgeService;
+import com.inshot.hx.myhelper.service.InternalKnowledgeService;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -32,7 +32,7 @@ class MyHelperApplicationTests {
     @Test
     void loadsChatWithKnowledgeDisabledAndWithoutEmbeddingBeans() {
         assertNotNull(context.getBean(ChatService.class));
-        assertTrue(context.getBeansOfType(KnowledgeService.class).isEmpty());
+        assertTrue(context.getBeansOfType(InternalKnowledgeService.class).isEmpty());
         assertTrue(context.getBeansOfType(VectorStore.class).isEmpty());
         assertTrue(context.getBeansOfType(EmbeddingModel.class).isEmpty());
     }

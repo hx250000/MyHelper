@@ -3,10 +3,10 @@ package com.inshot.hx.myhelper.service;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.dto.response.DebugSnapshot;
-import com.inshot.hx.myhelper.dto.response.IndexResult;
+import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
 import com.inshot.hx.myhelper.tools.InspectableSimpleVectorStore;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.NonNull;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.TextReader;
 import org.springframework.ai.transformer.splitter.TextSplitter;
@@ -23,21 +23,24 @@ import java.util.*;
 import java.util.regex.Pattern;
 
 /** Reads uploaded Markdown documents and indexes their chunks in the configured vector store. */
+@Slf4j
 @Service
 @ConditionalOnProperty(prefix = "myhelper.knowledge", name = "enabled", havingValue = "true")
-public class KnowledgeService {
-    private static final Logger log = LoggerFactory.getLogger(KnowledgeService.class);
+public class InternalKnowledgeService {
     private static final long MAX_DOCUMENT_BYTES = 4L * 1024 * 1024;
     static final String SOURCE_METADATA = "source";
+    static final int TOP_K = 5;
+    static final double SIMILARITY_THRESHOLD = 0.6;
 
     private final VectorStore vectorStore;
 
     private static final Pattern SECTION_START =
             Pattern.compile("(?m)^(?= {0,3}##[ \\t]+\\S)");
+    private static final Pattern SECTION_TITLE = Pattern.compile("^ {0,3}##[ \\t]+(\\S.*)$");
 
-    private final TextSplitter textSplitter = new TextSplitter() {
+    private static final TextSplitter TEXT_SPLITTER = new TextSplitter() {
         @Override
-        protected List<String> splitText(String text) {
+        protected @NonNull List<String> splitText(@NonNull String text) {
             var first = SECTION_START.matcher(text);
             if (!first.find()) {
                 return text.isBlank() ? List.of() : List.of(text.strip());
@@ -49,6 +52,7 @@ public class KnowledgeService {
                     .toList();
         }
     };
+
     /*
       索引 ID 映射：源文件名 -> 文档 ID 列表。用于在上传同名文件时删除旧索引。
         例如：
@@ -67,11 +71,39 @@ public class KnowledgeService {
      */
     private final Map<String, List<String>> indexedIdsBySource = new HashMap<>();
 
-    public KnowledgeService(VectorStore vectorStore) {
+    public InternalKnowledgeService(VectorStore vectorStore) {
         this.vectorStore = vectorStore;
     }
 
-    public synchronized IndexResult indexMarkdown(MultipartFile file) {
+    // 索引 Markdown 文件，上传同名文件时删除旧索引
+    public synchronized KnowledgeIndexResult indexMarkdown(MultipartFile file) {
+        var markdown = parseMarkdown(file);
+        String source = markdown.filename();
+        List<Document> chunks = markdown.chunks();
+        // 将新文档索引到向量存储，并删除同名旧文档
+        List<String> newIds = chunks.stream().map(Document::getId).toList();
+        List<String> oldIds = indexedIdsBySource.get(source);//source对应的旧索引ID列表
+        try {
+            vectorStore.add(chunks);//添加新文档
+            if (oldIds != null) {
+                vectorStore.delete(oldIds);//如果是同名文件，删除旧索引
+            }
+        } catch (RuntimeException exception) {
+            try {
+                vectorStore.delete(newIds);
+            } catch (RuntimeException cleanupFailure) {
+                exception.addSuppressed(cleanupFailure);
+            }
+            log.warn("索引上传文档失败：source={}, chunkCount={}, exceptionType={}， exception={}",
+                    source, chunks.size(), exception.getClass().getName(), exception.getMessage());
+            throw new BusinessException(ResultCode.AI_UNAVAILABLE, "文档索引失败，请检查 embedding 服务配置后重试");
+        }
+        indexedIdsBySource.put(source, newIds);
+        return new KnowledgeIndexResult(null, source, chunks.size());
+    }
+
+    /** 内存与数据库上传共用同一份切片规则，并保留不参与切片的原文。 */
+    static ParsedMarkdown parseMarkdown(MultipartFile file) {
         //检查文件名和文件大小
         if (file == null || file.isEmpty()) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "请上传非空 Markdown 文档");
@@ -98,31 +130,20 @@ public class KnowledgeService {
         };
         var reader = new TextReader(resource);
         reader.getCustomMetadata().put(SOURCE_METADATA, source);
-        List<Document> documents = textSplitter.split(reader.read());// 将文档拆分为多个 chunk
-        if (documents.isEmpty() || documents.stream().allMatch(document -> document.getText().isBlank())) {
+        Document original = reader.read().getFirst();
+        List<Document> chunks = TEXT_SPLITTER.split(original);
+        if (chunks.stream().noneMatch(document -> StringUtils.hasText(document.getText()))) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "Markdown 文档没有可索引的文本");
         }
-        // 将新文档索引到向量存储，并删除同名旧文档
-        List<String> newIds = documents.stream().map(Document::getId).toList();
-        List<String> oldIds = indexedIdsBySource.get(source);//source对应的旧索引ID列表
-        try {
-            vectorStore.add(documents);//添加新文档
-            if (oldIds != null) {
-                vectorStore.delete(oldIds);//如果是同名文件，删除旧索引
-            }
-        } catch (RuntimeException exception) {
-            try {
-                vectorStore.delete(newIds);
-            } catch (RuntimeException cleanupFailure) {
-                exception.addSuppressed(cleanupFailure);
-            }
-            log.warn("索引上传文档失败：source={}, chunkCount={}, exceptionType={}， exception={}",
-                    source, documents.size(), exception.getClass().getName(),exception.getMessage());
-            throw new BusinessException(ResultCode.AI_UNAVAILABLE, "文档索引失败，请检查 embedding 服务配置后重试");
-        }
-        // 更新索引 ID 映射
-        indexedIdsBySource.put(source, newIds);
-        return new IndexResult(source, documents.size());
+        return new ParsedMarkdown(source, original.getText(), chunks);
+    }
+
+    static String sectionTitle(String text) {
+        var heading = SECTION_TITLE.matcher(text.lines().findFirst().orElse(""));
+        return heading.matches() ? heading.group(1).stripTrailing() : null;
+    }
+
+    record ParsedMarkdown(String filename, String original, List<Document> chunks) {
     }
 
     private static String getMarkdownFilename(String originalFilename) {
@@ -138,12 +159,10 @@ public class KnowledgeService {
     public List<Document> search(String query) {
         SearchRequest request = SearchRequest.builder()
                 .query(query)
-                .topK(5)//返回最相似的前5个文档
-                .similarityThreshold(0.6)//相似度阈值
+                .topK(TOP_K)
+                .similarityThreshold(SIMILARITY_THRESHOLD)
                 .build();
-        List<Document> searchRes= new ArrayList<>();
-        searchRes = vectorStore.similaritySearch(request);
-        return searchRes;
+        return vectorStore.similaritySearch(request);
     }
 
     public synchronized DebugSnapshot getAllDocuments() {

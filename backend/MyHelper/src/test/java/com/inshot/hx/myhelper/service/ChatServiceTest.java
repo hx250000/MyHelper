@@ -64,7 +64,7 @@ class ChatServiceTest {
     void retrievesKnowledgeWhenAvailableAndPassesItToChat() {
         var messages = mock(MessageService.class);
         var aiService = mock(AiService.class);
-        var knowledge = mock(KnowledgeService.class);
+        var knowledge = mock(InternalKnowledgeService.class);
         var service = new ChatService(messages, aiService, Optional.of(knowledge),
                 mock(ConversationHistorySearchService.class));
         var question = "演练是哪天？";

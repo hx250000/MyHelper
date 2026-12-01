@@ -3,9 +3,10 @@ package com.inshot.hx.myhelper.controller;
 import com.inshot.hx.myhelper.common.api.ApiResponse;
 import com.inshot.hx.myhelper.common.exception.GlobalExceptionHandler;
 import com.inshot.hx.myhelper.dto.response.DebugSnapshot;
-import com.inshot.hx.myhelper.dto.response.IndexResult;
+import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
+import com.inshot.hx.myhelper.service.InternalKnowledgeService;
 import com.inshot.hx.myhelper.service.KnowledgeDebugExportService;
-import com.inshot.hx.myhelper.service.KnowledgeService;
+import com.inshot.hx.myhelper.service.PersistentKnowledgeService;
 import com.inshot.hx.myhelper.tools.InspectableSimpleVectorStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -45,35 +47,55 @@ class KnowledgeControllerTest {
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
     private Path outputPath;
     private MockMvc mvc;
-    private KnowledgeService knowledgeService;
+    private InternalKnowledgeService internalKnowledgeService;
+    private PersistentKnowledgeService persistentKnowledgeService;
 
     @BeforeEach
     void setUp() {
         outputPath = tempDir.resolve("addition/vectorStoreOutput.md");
-        knowledgeService = mock(KnowledgeService.class);
-        mvc = mockMvc(knowledgeService, false);
+        internalKnowledgeService = mock(InternalKnowledgeService.class);
+        persistentKnowledgeService = mock(PersistentKnowledgeService.class);
+        mvc = mockMvc(internalKnowledgeService, false);
     }
 
     @Test
-    void uploadsMarkdownAndReturnsIndexedChunkCount() throws Exception {
+    void internalUploadReturnsIndexedChunkCountWithoutDocumentId() throws Exception {
         var file = new MockMultipartFile("file", "guide.md", "text/markdown", "# Setup".getBytes());
-        when(knowledgeService.indexMarkdown(org.mockito.ArgumentMatchers.any()))
-                .thenReturn(new IndexResult("guide.md", 1));
+        when(internalKnowledgeService.indexMarkdown(any()))
+                .thenReturn(new KnowledgeIndexResult(null, "guide.md", 1));
 
-        mvc.perform(multipart("/api/knowledge/documents").file(file)
+        mvc.perform(multipart("/api/knowledge/internal/documents").file(file)
                         .accept(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.source").value("guide.md"))
-                .andExpect(jsonPath("$.data.chunkCount").value(1));
+                .andExpect(jsonPath("$.data.chunkCount").value(1))
+                .andExpect(jsonPath("$.data.documentId").doesNotHaveJsonPath());
 
-        verify(knowledgeService).indexMarkdown(org.mockito.ArgumentMatchers.any());
+        verify(internalKnowledgeService).indexMarkdown(any());
+    }
+
+    @Test
+    void persistentUploadReturnsIndexedChunkCountAndDocumentId() throws Exception {
+        var file = new MockMultipartFile("file", "guide.md", "text/markdown", "# Setup".getBytes());
+        when(persistentKnowledgeService.indexMarkdown(eq("alice"), any()))
+                .thenReturn(new KnowledgeIndexResult(42L, "guide.md", 1));
+
+        mvc.perform(multipart("/api/knowledge/documents").file(file).param("userId", "alice")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.source").value("guide.md"))
+                .andExpect(jsonPath("$.data.chunkCount").value(1))
+                .andExpect(jsonPath("$.data.documentId").value(42));
+
+        verify(persistentKnowledgeService).indexMarkdown(eq("alice"), any());
     }
 
     @Test
     void doesNotExposeTheIndexWhenDebugIsDisabled() throws Exception {
         mvc.perform(get("/api/knowledge/debug")).andExpect(status().isNotFound());
-        verifyNoInteractions(knowledgeService);
+        verifyNoInteractions(internalKnowledgeService);
         assertFalse(Files.exists(outputPath));
     }
 
@@ -81,7 +103,7 @@ class KnowledgeControllerTest {
     void dumpsSourceIdsAndEntriesWithoutExposingOrRecomputingEmbeddings() throws Exception {
         var model = mock(EmbeddingModel.class);
         when(model.embed(any(Document.class))).thenReturn(new float[] {0.5f, 1f});
-        var service = new KnowledgeService(new InspectableSimpleVectorStore(model));
+        var service = new InternalKnowledgeService(new InspectableSimpleVectorStore(model));
         String markdown = "## TCP\n\n接收窗口限制发送速度。";
         service.indexMarkdown(new MockMultipartFile("file", "guide.md", "text/markdown",
                 markdown.getBytes(StandardCharsets.UTF_8)));
@@ -160,20 +182,21 @@ class KnowledgeControllerTest {
         return jsonMapper.readValue(outputPath.toFile(), new TypeReference<ApiResponse<DebugSnapshot>>() {}).data();
     }
 
-    private static KnowledgeService knowledgeServiceWithEmbeddings() {
+    private static InternalKnowledgeService knowledgeServiceWithEmbeddings() {
         var model = mock(EmbeddingModel.class);
         when(model.embed(any(Document.class))).thenReturn(new float[] {0.5f, 1f});
-        return new KnowledgeService(new InspectableSimpleVectorStore(model));
+        return new InternalKnowledgeService(new InspectableSimpleVectorStore(model));
     }
 
-    private static void index(KnowledgeService service, String filename, String markdown) {
+    private static void index(InternalKnowledgeService service, String filename, String markdown) {
         service.indexMarkdown(new MockMultipartFile("file", filename, "text/markdown",
                 markdown.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private MockMvc mockMvc(KnowledgeService service, boolean debugEnabled) {
+    private MockMvc mockMvc(InternalKnowledgeService service, boolean debugEnabled) {
         var exporter = new KnowledgeDebugExportService(service, jsonMapper, outputPath.toString());
-        return MockMvcBuilders.standaloneSetup(new KnowledgeController(service, exporter, debugEnabled))
+        return MockMvcBuilders.standaloneSetup(
+                        new KnowledgeController(service, persistentKnowledgeService, exporter, debugEnabled))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }

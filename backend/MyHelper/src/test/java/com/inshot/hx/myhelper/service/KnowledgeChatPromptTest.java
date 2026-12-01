@@ -154,7 +154,7 @@ class KnowledgeChatPromptTest {
         var messages = mock(MessageService.class);
         var vectorStore = mock(VectorStore.class);
         var model = mock(ChatModel.class);
-        var knowledge = new KnowledgeService(vectorStore);
+        var knowledge = new InternalKnowledgeService(vectorStore);
         var service = new ChatService(messages, new AiService(model, budget), Optional.of(knowledge),
                 mock(ConversationHistorySearchService.class));
         when(messages.saveUserMessage("user-1", 10L, question)).thenReturn(message(41L, "user", question));

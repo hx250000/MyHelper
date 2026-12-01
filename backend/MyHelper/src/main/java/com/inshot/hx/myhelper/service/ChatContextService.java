@@ -18,13 +18,16 @@ public class ChatContextService {
     private static final int RECENT_HISTORY_ROUNDS = 1;
 
     private final MessageService messageService;
-    private final Optional<KnowledgeService> knowledgeService;
+    private final Optional<InternalKnowledgeService> internalKnowledgeService;
+    private final Optional<PersistentKnowledgeService> persistentKnowledgeService;
     private final ConversationHistorySearchService historySearchService;
 
-    public ChatContextService(MessageService messageService, Optional<KnowledgeService> knowledgeService,
+    public ChatContextService(MessageService messageService, Optional<InternalKnowledgeService> internalKnowledgeService,
+                              Optional<PersistentKnowledgeService> persistentKnowledgeService,
                               ConversationHistorySearchService historySearchService) {
         this.messageService = messageService;
-        this.knowledgeService = knowledgeService;
+        this.internalKnowledgeService = internalKnowledgeService;
+        this.persistentKnowledgeService = persistentKnowledgeService;
         this.historySearchService = historySearchService;
     }
 
@@ -44,18 +47,27 @@ public class ChatContextService {
         } else if (!semanticSearchAvailable && !dialogueHistory.isEmpty()) {
             log.info("未配置 embedding，保留最近{}轮对话历史，不进行语义检索", MAX_MODEL_HISTORY_ROUNDS);
         }
-
-        return new ChatContext(dialogueHistory, searchKnowledge(conversationId, question), historyReferences);
+        List<Document> knowledgePersistent = searchKnowledgePersistent(userId, conversationId, question);
+        //List<Document> knowledge = searchKnowledge(conversationId, question);
+        return new ChatContext(dialogueHistory, knowledgePersistent, historyReferences);
     }
 
     private List<Document> searchKnowledge(long conversationId, String question) {
-        return knowledgeService.map(service -> {
+        return internalKnowledgeService.map(service -> {
             var results = service.search(question);
             log.info("对话{}已完成知识库检索，检索到{}条相关知识", conversationId, results.size());
             return results;
         }).orElseGet(List::of);
     }
 
+    private List<Document> searchKnowledgePersistent(String userId, long conversationId, String question) {
+        return persistentKnowledgeService.map(service -> {
+            var results = service.search(userId, question);
+            log.info("对话{}已完成知识库检索，检索到{}条相关知识", conversationId, results.size());
+            return results;
+        }).orElseGet(List::of);
+    }
+    
     public record ChatContext(List<MessageResponse> dialogueHistory, List<Document> knowledge,
                               List<Document> historyReferences) {
     }

@@ -3,7 +3,6 @@ package com.inshot.hx.myhelper.service;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.mock.web.MockMultipartFile;
 import org.mockito.ArgumentMatchers;
@@ -19,12 +18,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-class KnowledgeServiceTest {
+class InternalKnowledgeServiceTest {
 
     @Test
     void readsAndIndexesUploadedMarkdownWithSourceMetadata() {
         var vectorStore = mock(VectorStore.class);
-        var service = new KnowledgeService(vectorStore);
+        var service = new InternalKnowledgeService(vectorStore);
         var file = markdown("guide.md", "# Setup\n\nInstall the application.");
 
         var result = service.indexMarkdown(file);
@@ -39,7 +38,7 @@ class KnowledgeServiceTest {
     @Test
     void replacesPreviouslyIndexedDocumentWithTheSameFilename() {
         var vectorStore = mock(VectorStore.class);
-        var service = new KnowledgeService(vectorStore);
+        var service = new InternalKnowledgeService(vectorStore);
 
         service.indexMarkdown(markdown("guide.md", "# Old\n\nOld content."));
         service.indexMarkdown(markdown("guide.md", "# New\n\nNew content."));
@@ -50,7 +49,7 @@ class KnowledgeServiceTest {
     @Test
     void rejectsUnsupportedFilesBeforeCallingTheVectorStore() {
         var vectorStore = mock(VectorStore.class);
-        var service = new KnowledgeService(vectorStore);
+        var service = new InternalKnowledgeService(vectorStore);
 
         var error = assertThrows(BusinessException.class,
                 () -> service.indexMarkdown(new MockMultipartFile("file", "notes.txt",
@@ -63,7 +62,7 @@ class KnowledgeServiceTest {
     @Test
     void rejectsOversizedFilesBeforeCallingTheVectorStore() {
         var vectorStore = mock(VectorStore.class);
-        var service = new KnowledgeService(vectorStore);
+        var service = new InternalKnowledgeService(vectorStore);
         var oversized = new byte[4 * 1024 * 1024 + 1];
 
         var error = assertThrows(BusinessException.class,
