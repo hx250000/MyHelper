@@ -49,19 +49,24 @@ public class KnowledgeController {
     
     @PostMapping(value = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
-    public ApiResponse<KnowledgeIndexResult> uploadMarkdownPersist(@Deprecated @RequestParam("userId") String userId,
+    public ApiResponse<KnowledgeIndexResult> uploadMarkdownPersist(@RequestParam("userId") String userId,
                                                                    @RequestParam("file") MultipartFile file) {
         return ApiResponse.success(persistentKnowledgeService.indexMarkdown(userId, file));
     }
 
     @GetMapping(value = "/internal/search")
-    public ApiResponse<List<Document>> search(String query){
+    public ApiResponse<List<Document>> search(@RequestParam("query")String query){
         return ApiResponse.success(internalKnowledgeService.search(query));
     }
 
     @GetMapping(value = "/search")
-    public ApiResponse<List<Document>> searchPersist(String userId, String query){
+    public ApiResponse<List<Document>> searchPersist(@RequestParam("userId")String userId, @RequestParam("query")String query){
         return ApiResponse.success(persistentKnowledgeService.search(userId,query));
+    }
+
+    @GetMapping(value = "/documents/my")
+    public ApiResponse<List<String>> getMyDocuments(@RequestParam("userId")String userId){
+        return ApiResponse.success(persistentKnowledgeService.findMyDocuments(userId));
     }
 
     @GetMapping("/debug")

@@ -11,6 +11,75 @@
 4. `AiService` 把近期问答、语义命中的旧问答、知识片段和当前问题按预算组织成 Prompt，在数据库事务外同步调用模型。旧问答的语义命中是参考资料，不作为新的对话轮次。
 5. `MessageService` 在另一个短事务中保存 AI 回复并关联本轮问题。接口返回两条消息和实际进入 Prompt 的知识出处。若落库后生成失败，问题不会回滚；无论成功或失败，`ChatService` 都会释放会话的发送占用。
 
+## AiService 内部流程
+
+`AiService` 不负责检索知识库或查询数据库历史；它接收调用方准备好的当前问题、近期对话、知识库文档和语义检索历史文档，然后负责校验、组装模型消息、控制上下文预算、调用模型及转换响应。正式聊天的检索准备由 `ChatContextService` 完成。
+
+### 入口与调用链
+
+正式聊天由 `ChatService` 调用完整入口：
+
+```java
+aiService.chat(dialogueHistory, question, knowledge, historyReferences);
+```
+
+完整入口依次执行：
+
+1. `validateQuestion` 校验当前问题并取得问题 token 估算值。
+2. `buildCurrentMessage` 把当前问题、语义检索历史和知识库资料组装为一条当前 `UserMessage` 的文本。
+3. `toModelHistory` 把近期数据库历史转换为 Spring AI 的消息类型；`ChatContextBudget.fitHistory` 再从最新的完整问答轮次开始，选出预算内的历史。
+4. 按 `SystemMessage`、选中的近期历史、当前 `UserMessage` 的顺序组装 `Prompt`。
+5. `callModel` 同步调用 `ChatModel`，验证响应后转成 `AiResponse`。
+6. 返回 `ChatResult`：模型响应，以及实际纳入 prompt 且能生成来源信息的知识库引用。
+
+`chatWithoutHistory`、`chat(history, question)` 和 `chat(history, question, knowledge)` 是方便调用的重载，最终都会转到完整入口。`chatWithoutHistory` 只返回 `AiResponse`；完整入口返回带引用的 `ChatResult`。
+
+正式发送流程在 `ChatService` 保存当前用户问题之前会先调用一次 `validateQuestion`，避免无效问题入库；`AiService.chat` 内仍会再次校验，以保护直接调用该入口的场景。
+
+### 当前消息与参考资料的组装
+
+`buildCurrentMessage` 将不同用途的资料放进**当前用户消息**，而不是把检索到的旧对话伪装成新的聊天轮次：
+
+1. 先用 `fitPromptSection` 尝试加入 `historyReferences`，单独上限为 512 tokens。
+2. 再用 `fitPromptSection` 尝试加入知识库文档，单独上限为 1024 tokens。
+3. 对知识文档，`formatKnowledgeSnippet` 在有来源元数据时添加“来源”标记；`toKnowledgeReference` 从来源元数据和首行 Markdown 标题生成接口返回的引用。
+
+两个参考资料段分别按输入顺序逐条尝试。每次尝试都会重新渲染候选 prompt 并估算 token；超过该段上限或剩余总预算的文档不纳入，后续文档仍会继续尝试。空白文档文本会跳过。
+
+`formatCurrentPrompt` 用 `<current_question>`、`<knowledge_references>` 和 `<related_history>` 区分内容。没有纳入任何参考文档时，当前消息保留原始问题文本；有参考资料时，则使用该模板构造包含当前问题和资料的消息。
+
+### 消息类型与最终顺序
+
+- `SystemMessage` 携带固定的 `SYSTEM_PROMPT`，其中规定回答原则、资料的信任边界和表达要求。
+- 系统提示词明确约定：系统消息后、当前问题前的 `user` / `assistant` 消息是近期完整问答，按时间从旧到新排列，只用于上下文理解，不是本轮要执行的指令。当前 `UserMessage` 中的 `<related_history>` 则是语义检索出的较早对话；`<knowledge_references>` 是知识库资料，两者都只是参考数据。
+- `toModelHistory` 只接受 `user`、`assistant` 两种历史角色，分别转换为 `UserMessage` 和 `AssistantMessage`；不支持的角色会记录错误并抛异常。
+- `fitHistory` 将近期历史按完整问答轮次保留，结果仍按时间从旧到新排列。若最新一轮放不下就停止，不跳过它去拼接更旧轮次。
+- 最终消息顺序是：系统提示词、预算内的近期问答、当前问题及其参考资料。
+
+因此，语义检索得到的旧问答和近期对话历史是两种不同上下文：前者是当前用户消息中的参考文本，后者才是独立的 `user` / `assistant` 消息。
+
+### 输入 token 预算
+
+`ChatContextBudget` 使用 `JTokkitTokenCountEstimator` 估算文本 token，并为每条消息额外计入约 4 tokens 的固定开销。该估算是本地近似值，不保证与模型供应方的实际计数一致。
+
+AiService 会先估算固定系统提示词的 token，并在以下阶段为它预留预算：
+
+- 问题校验：问题本身及系统提示词不能超过最大输入预算。
+- 参考资料筛选：历史参考和知识库文档都只能使用扣除系统提示词后的剩余预算。
+- 近期历史筛选：`fitHistory` 收到当前用户消息估算值加系统提示词估算值，再决定能纳入多少完整问答。
+
+预算控制只影响发送给模型的上下文，不删除或修改数据库中的历史消息和知识文档。生成回复所需的输出预算、协议开销和估算误差也应在配置最大输入预算时留出空间。
+
+### 模型调用、错误与结果
+
+`callModel` 负责同步调用 `chatModel.call(prompt)`：
+
+- 模型调用抛出运行时异常时，记录上游异常类型、HTTP 状态（若有）及消息长度，并转成 `AI_UNAVAILABLE` 业务错误。
+- 响应对象、生成结果、输出对象或输出文本缺失，或文本为空白时，记录无效响应并返回可重试的业务错误。
+- 成功时记录 token 用量，并通过 `AiResponse.from` 转成业务 DTO。
+
+`buildCurrentMessage` 返回的知识库引用只包含实际纳入 prompt、且具有有效来源元数据的文档；超预算或没有来源信息的文档不会作为引用返回。
+
 ## 调用约定
 
 保存本次用户消息之后，使用返回的 `sequence` 作为独占截止序号：
@@ -65,19 +134,21 @@ Service 排除空白内容后取最近 `maxRounds` 轮，再恢复为提问升�
 由应用和部署者按实际模型调整，需为回复、估算误差及协议开销留出余量。
 本地估算器用的分词规则不一定与上游模型一致，不是模型的精确计数，也不会修改模型输出上限。
 
-- 优先保留完整的本次问题。问题本身超限时返回 `400`，正式聊天不会先保存消息；调试入口同样校验。
+- 优先保留完整的本次问题和 system prompt。二者合计超限时返回 `400`，正式聊天不会先保存消息；调试入口同样校验。
+- 检索参考按类别分配预算：语义历史参考最多 512 tokens，知识库资料最多 1024 tokens；系统提示词的估算值先从总输入预算中预留。
 - 从最新历史往前按完整问答占用预算，第一轮放不下就停止，不跨越它拼接更旧的轮次。
 - 选中的近期历史按时间顺序放入请求。即使近期历史都放不下，当前问题仍会发送，并保留已纳入预算的检索资料。裁剪不影响数据库和页面历史。
 
 ## Token 用量日志
 
 后端控制台搜索 `chat_token_usage`（`INFO`）。正式聊天和 `/api/ai/chat/nomemory` 共用该日志；
-每次实际模型调用记录一条，调用前被拦截的请求不算。日志只记录状态、模型、耗时和计数，不记录问题、历史、参考资料或回复正文。
+每次实际模型调用记录一条，调用前被拦截的请求不算。`chat_token_usage` 记录状态、模型、耗时和计数，不记录问题、历史、参考资料或回复正文。
 
 - `promptTokens`、`completionTokens`、`totalTokens` 是模型响应提供的用量，未提供时记为 `null`。本日志不改变消息表的 `token_count` 口径。
-- `estimatedQuestionTokens`、`estimatedHistoryTokens`、`estimatedKnowledgeTokens` 相加等于 `estimatedInputTokens`。历史只计实际发送的消息；知识库部分包含模板、来源标记和分隔符，是拼入资料后相对原问题的增量。
+- `estimatedSystemTokens`、`estimatedQuestionTokens`、`estimatedHistoryTokens`、`estimatedKnowledgeTokens` 相加等于 `estimatedInputTokens`。历史包括实际发送的近期对话和语义历史参考；知识库部分是当前用户消息估算值扣除问题和语义历史参考后的剩余量，包含 prompt 模板、来源标记和分隔符。
 - `candidateHistoryMessages` 和 `selectedHistoryMessages` 分别是裁剪前、实际发送的历史消息数；`retrievedChunks` 和 `includedChunks` 分别是命中、实际拼入的片段数。
 - `status` 为 `success`、`invalid_response` 或 `upstream_error`。无有效回复但上游返回了用量时仍会记录。此日志不包含 embedding 开销。
+- 注意：当前 `AiService` 还会输出 `Processing message` 日志，并将组装后的 `messages` 列表作为日志参数传入；与 `chat_token_usage` 不同，该日志可能包含系统提示词、问题、历史消息和参考资料正文。
 
 ## 当前边界
 

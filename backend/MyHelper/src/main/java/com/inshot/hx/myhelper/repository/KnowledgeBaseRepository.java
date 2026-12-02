@@ -9,7 +9,4 @@ import java.util.List;
 public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBase, String> {
 
     boolean existsByUserIdAndVisibility(String userId, KnowledgeVisibility visibility);
-
-    List<String> findFilenameByUserId(String userId);
-
 }

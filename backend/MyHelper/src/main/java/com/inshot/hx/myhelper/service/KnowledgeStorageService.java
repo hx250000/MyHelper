@@ -16,6 +16,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** 短事务内处理数据库读写，不调用向量模型。 */
@@ -82,7 +83,12 @@ public class KnowledgeStorageService {
     }
 
     public List<String> myDocuments(String userId){
-        return bases.findFilenameByUserId(userId);
+        List<KnowledgeDocument> filelist=documents.findByKnowledgeBase_UserId(userId);
+        List<String> filename=new ArrayList<>();
+        for(KnowledgeDocument d : filelist){
+            filename.add(d.getFilename());
+        }
+        return filename;
     }
 
     private User lockUser(String userId) {

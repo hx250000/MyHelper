@@ -68,9 +68,10 @@ public class PersistentKnowledgeService {
             throw new BusinessException(ResultCode.BAD_REQUEST, "Markdown 文件名不能超过 255 个字符");
         }
 
-        var texts = markdown.chunks().stream().map(Document::getText).toList();
-        var vectors = embed(texts);
-        var indexed = new ArrayList<IndexedChunk>(texts.size());
+        var texts = markdown.chunks().stream().map(Document::getText).toList();// 获取文本内容
+        var vectors = embed(texts);// 计算向量
+        // 将文本和向量打包成 IndexedChunk
+        List<IndexedChunk> indexed = new ArrayList<IndexedChunk>(texts.size());
         for (int i = 0; i < texts.size(); i++) {
             String text = texts.get(i);
             var vector = vectors.get(i);
@@ -119,9 +120,11 @@ public class PersistentKnowledgeService {
     }
 
     public List<String> findMyDocuments(String userId){
+        validateUserId(userId);
         return storage.myDocuments(userId);
     }
 
+    /** TODO */
     public void deleteMyDocuments(String userId, String fileName){
 
     }
