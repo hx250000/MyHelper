@@ -31,7 +31,7 @@ public class ConversationHistorySearchService {
         return embeddingModel.isPresent();
     }
 
-    /** Searches complete prior turns using a batched embedding request. */
+    /** 搜索对话历史中与 query 语义相似的问答轮次，返回匹配的轮次内容 */
     public List<Document> search(List<MessageResponse> history, String query) {
         if (history.isEmpty()) {
             return List.of();

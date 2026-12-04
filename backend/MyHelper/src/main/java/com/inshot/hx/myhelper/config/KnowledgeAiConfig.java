@@ -14,10 +14,10 @@ import org.springframework.context.annotation.Configuration;
 @ConditionalOnProperty(prefix = "myhelper.knowledge", name = "enabled", havingValue = "true")
 public class KnowledgeAiConfig {
 
-    @Bean
-    VectorStore vectorStore(EmbeddingModel embeddingModel) {
-        return new InspectableSimpleVectorStore(embeddingModel);
-    }
+    // @Bean
+    // VectorStore vectorStore(EmbeddingModel embeddingModel) {
+    //     return new InspectableSimpleVectorStore(embeddingModel);
+    // }
 
     @Bean
     ChatClient ragChatClient(ChatClient.Builder builder, VectorStore vectorStore) {

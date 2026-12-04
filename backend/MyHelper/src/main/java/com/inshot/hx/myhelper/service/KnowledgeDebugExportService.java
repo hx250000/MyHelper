@@ -1,28 +1,23 @@
 package com.inshot.hx.myhelper.service;
 
 import com.inshot.hx.myhelper.common.api.ApiResponse;
-import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.dto.response.DebugSnapshot;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
+@Slf4j
 @Service
 @ConditionalOnProperty(prefix = "myhelper.knowledge",
         name = {"enabled", "upload-enabled"}, havingValue = "true")
 public class KnowledgeDebugExportService {
-    private static final TypeReference<ApiResponse<DebugSnapshot>> SNAPSHOT_TYPE = new TypeReference<>() {};
-
     private final InternalKnowledgeService internalKnowledgeService;
     private final JsonMapper jsonMapper;
     private final Path outputPath;
@@ -35,34 +30,13 @@ public class KnowledgeDebugExportService {
                 .toAbsolutePath().normalize();
     }
 
-    /** 导出按来源合并；接口响应仍只反映当前进程的向量库。 */
+    /** 导出 Qdrant 当前 collection 中的全部文档正文和 metadata，不包含向量。 */
     public synchronized ApiResponse<DebugSnapshot> export() throws IOException {
+        log.info("导出当前全部文档正文和 metadata");
         DebugSnapshot current = internalKnowledgeService.getAllDocuments();
-        DebugSnapshot previous = readSnapshot();
-        var idsBySource = new LinkedHashMap<>(previous.indexedIdsBySource());
-        var entries = new LinkedHashMap<>(previous.vectorStore());
-        current.indexedIdsBySource().forEach((source, ids) -> {
-            var oldIds = idsBySource.put(source, ids);
-            if (oldIds != null && !oldIds.equals(ids)) {
-                oldIds.forEach(entries::remove);
-            }
-        });
-        entries.putAll(current.vectorStore());
-        writeSnapshot(ApiResponse.success(new DebugSnapshot(idsBySource, entries)));
-        return ApiResponse.success(current);
-    }
-
-    private DebugSnapshot readSnapshot() throws IOException {
-        try (var input = Files.newInputStream(outputPath)) {
-            ApiResponse<DebugSnapshot> stored = jsonMapper.readValue(input, SNAPSHOT_TYPE);
-            if (stored == null || stored.code() != ResultCode.SUCCESS.code() || stored.data() == null
-                    || stored.data().indexedIdsBySource() == null || stored.data().vectorStore() == null) {
-                throw new IOException("知识库调试文件不是有效的快照");
-            }
-            return stored.data();
-        } catch (NoSuchFileException exception) {
-            return new DebugSnapshot(Map.of(), Map.of());
-        }
+        var response = ApiResponse.success(current);
+        writeSnapshot(response);
+        return response;
     }
 
     private void writeSnapshot(ApiResponse<DebugSnapshot> response) throws IOException {

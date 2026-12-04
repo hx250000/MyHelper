@@ -21,6 +21,13 @@ spring:
   config:
     import: "optional:file:./.env[.properties]"
   ai:
+    vectorstore:
+      qdrant:
+        host: ${VECTORSTORE_HOST}
+        port: ${VECTORSTORE_PORT}
+        collection-name: ${VECTORSTORE_COLLECTION_NAME}
+        initialize-schema: true
+        use-tls: false
     model:
       embedding: ${AI_EMBEDDING_PROVIDER:none}
       image: none

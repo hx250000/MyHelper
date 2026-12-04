@@ -76,4 +76,9 @@ public class KnowledgeController {
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(debugExportService.export());
     }
+
+    @DeleteMapping("/delete")
+    public ApiResponse<String> deleteDocuments(@RequestParam("filename") String filename){
+        return ApiResponse.success(internalKnowledgeService.deleteDocument(filename));
+    }
 }

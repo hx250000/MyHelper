@@ -35,9 +35,9 @@ public class ChatContextService {
         long conversationId = userMessage.conversationId();
         String question = userMessage.content();
         HistorySearchResult history = searchHistory(userId, userMessage);
-        List<Document> knowledgePersistent = searchKnowledgePersistent(userId, conversationId, question);
-        //List<Document> knowledge = searchKnowledge(conversationId, question);
-        return new ChatContext(history.dialogueHistory(), knowledgePersistent, history.references());
+        //List<Document> knowledgePersistent = searchKnowledgePersistent(userId, conversationId, question);
+        List<Document> knowledge = searchKnowledge(conversationId, question);
+        return new ChatContext(history.dialogueHistory(), knowledge, history.references());
     }
 
     private HistorySearchResult searchHistory(String userId, MessageResponse userMessage) {
