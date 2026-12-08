@@ -27,6 +27,32 @@ public class ConversationService {
         this.userRepository = userRepository;
     }
 
+    /** 用短事务抢占会话，提交后才开始处理消息。 */
+    @Transactional
+    public void acquireChat(Long conversationId, String userId) {
+        if (userId == null || userId.isBlank() || userId.strip().length() > 16) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "用户 ID 必须为 1 到 16 个字符");
+        }
+        var conversation = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new BusinessException(ResultCode.NOT_FOUND, "会话不存在"));
+        if (!conversation.getUser().getId().equals(userId.strip())) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "无权访问该会话");
+        }
+        if (conversation.isDeleted()) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "会话已删除");
+        }
+        if (conversationRepository.acquireChat(conversationId) == 0) {
+            log.warn("发送消息失败：该会话上一轮回复尚未完成，拒绝并发发送，userId={}, conversationId={}",
+                    userId, conversationId);
+            throw new BusinessException(ResultCode.CONFLICT, "本轮对话未完成，请等待对话完成后发送");
+        }
+    }
+
+    @Transactional
+    public void releaseChat(Long conversationId) {
+        conversationRepository.releaseChat(conversationId);
+    }
+
     @Transactional
     public ConversationResponse createConversation(CreateConversationRequest request) {
         if (request == null || request.getUserId() == null || request.getUserId().isBlank()) {

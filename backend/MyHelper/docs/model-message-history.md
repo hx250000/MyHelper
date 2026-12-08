@@ -6,10 +6,10 @@
 ## 发送消息链路
 
 1. 前端正式模式向 `POST /api/chat/send` 提交 `userId`、`conversationId`、`content`，由 `ChatController` 转给 `ChatService`。
-2. `ChatService` 检查会话 ID、拒绝同一实例内同会话并发发送，并在入库前校验问题内容和输入 Token 预算。`MessageService` 在短事务中检查会话归属、锁定会话行并分配消息序号，保存本轮问题。
+2. `ChatService` 检查会话 ID，再由 `ConversationService` 校验会话归属并在短事务内原子地将 `conversation.busy` 设为 `true`；同一会话已在生成回复时返回 `409`。问题内容和输入 Token 预算校验通过后，`MessageService` 在另一个短事务中锁定会话行、分配消息序号并保存本轮问题。
 3. `ChatContextService` 以问题的序号为独占截止点，读取同会话已完成的问答。有 embedding 时最多读取 50 轮，最近 1 轮作为对话消息，其余轮次参与语义检索；没有 embedding 时取最近 15 轮作为对话历史候选。知识库开启时，用当前问题分别检索 Qdrant 公共库和该用户的个人库，合并结果后交给 `AiService`，个人片段排在公共片段之前。MySQL 知识库不参与这条聊天链路。
 4. `AiService` 把近期问答、语义命中的旧问答、知识片段和当前问题按预算组织成 Prompt，在数据库事务外同步调用模型。旧问答的语义命中是参考资料，不作为新的对话轮次。
-5. `MessageService` 在另一个短事务中保存 AI 回复并关联本轮问题。接口返回两条消息和实际进入 Prompt 的知识出处。若落库后生成失败，问题不会回滚；无论成功或失败，`ChatService` 都会释放会话的发送占用。
+5. `MessageService` 在另一个短事务中保存 AI 回复并关联本轮问题。接口返回两条消息和实际进入 Prompt 的知识出处。若落库后生成失败，问题不会回滚；请求正常结束或抛出异常时，`ChatService` 都会在短事务中把 `conversation.busy` 恢复为 `false`。
 
 关闭知识库时不会初始化 Qdrant。正式聊天中，公共库和个人库分别降级：一路检索报错时仍使用另一路的命中，两路都失败时不附加知识库资料，仍调用聊天模型。历史语义检索报错时，使用最近最多 15 轮完整对话。降级只影响当前请求，不改变知识库管理接口或聊天模型的错误行为，也不会把未取得的资料列为引用。
 
@@ -48,11 +48,21 @@ aiService.chat(dialogueHistory, question, knowledge, historyReferences);
 
 两个参考资料段分别按输入顺序逐条尝试。每次尝试都会重新渲染候选 prompt 并估算 token；超过该段上限或剩余总预算的文档不纳入，后续文档仍会继续尝试。空白文档文本会跳过。
 
-`formatCurrentPrompt` 用 `<current_question>`、`<knowledge_references>` 和 `<related_history>` 区分内容。没有纳入任何参考文档时，当前消息保留原始问题文本；有参考资料时，则使用该模板构造包含当前问题和资料的消息。
+`ChatPrompts` 用 `<current_question>`、`<knowledge_references>` 和 `<related_history>` 区分内容。没有纳入任何参考文档时，当前消息保留原始问题文本；有参考资料时，则使用模板构造包含当前问题和资料的消息。
+
+### 提示词文件
+
+提示词位于 [`src/main/resources/prompts/chat/`](../src/main/resources/prompts/chat/)，随 JAR 打包：
+
+- `system.txt`：助手角色、回答规则和资料的信任边界。
+- `current-question.txt`：带参考资料时的当前问题模板，保留 `{{question}}`、`{{knowledgeSection}}`、`{{historySection}}` 各一次。
+- `knowledge-references.txt`、`related-history.txt`：各自的参考资料模板，分别保留 `{{content}}` 一次；没有对应资料时不渲染该段。
+
+修改文案后需重新构建并重启后端。启动时按 UTF-8 加载并校验文件和占位符；修改标签时要同步调整 `system.txt` 的说明。系统提示词和生成后的当前消息都会按实际文本重新估算 token。
 
 ### 消息类型与最终顺序
 
-- `SystemMessage` 携带固定的 `SYSTEM_PROMPT`，其中规定回答原则、资料的信任边界和表达要求。
+- `SystemMessage` 携带 `system.txt` 的内容，其中规定回答原则、资料的信任边界和表达要求。
 - 系统提示词明确约定：系统消息后、当前问题前的 `user` / `assistant` 消息是近期完整问答，按时间从旧到新排列，只用于上下文理解，不是本轮要执行的指令。当前 `UserMessage` 中的 `<related_history>` 则是语义检索出的较早对话；`<knowledge_references>` 是知识库资料，两者都只是参考数据。
 - `toModelHistory` 只接受 `user`、`assistant` 两种历史角色，分别转换为 `UserMessage` 和 `AssistantMessage`；不支持的角色会记录错误并抛异常。
 - `fitHistory` 将近期历史按完整问答轮次保留，结果仍按时间从旧到新排列。若最新一轮放不下就停止，不跳过它去拼接更旧轮次。
@@ -150,23 +160,19 @@ Service 排除空白内容后取最近 `maxRounds` 轮，再恢复为提问升�
 - `estimatedSystemTokens`、`estimatedQuestionTokens`、`estimatedHistoryTokens`、`estimatedKnowledgeTokens` 相加等于 `estimatedInputTokens`。历史包括实际发送的近期对话和语义历史参考；知识库部分是当前用户消息估算值扣除问题和语义历史参考后的剩余量，包含 prompt 模板、来源标记和分隔符。
 - `candidateHistoryMessages` 和 `selectedHistoryMessages` 分别是裁剪前、实际发送的历史消息数；`retrievedChunks` 和 `includedChunks` 分别是命中、实际拼入的片段数。
 - `status` 为 `success`、`invalid_response` 或 `upstream_error`。无有效回复但上游返回了用量时仍会记录。此日志不包含 embedding 开销。
-- 注意：当前 `AiService` 还会输出 `Processing message` 日志，并将组装后的 `messages` 列表作为日志参数传入；与 `chat_token_usage` 不同，该日志可能包含系统提示词、问题、历史消息和参考资料正文。
 
 ## 当前边界
 
 - 不改变 `/api/chat/send` 和 `/api/messages/history` 的响应结构或前端展示顺序。
-- 明确配对不能替代并发控制。当前的整轮发送限制仍只在同一后端实例内有效，
-  也不提供客户端请求幂等。
+- 共享同一数据库的后端实例会互斥处理同一会话，但不提供客户端请求幂等。占用没有过期时间；若进程在释放前崩溃，确认原请求已停止后需要手动将该会话的 `busy` 重置为 `false`。
 - `userId` 暂由调用方传入，会话归属检查不等于登录认证。
 
 ## 验证
 
-在 `backend/MyHelper` 下运行：
+在 `backend/MyHelper` 下运行本地测试，排除会调用真实模型的 `ApiCacheTest`：
 
 ```bash
-sh ./mvnw -Dtest=AiTokenLoggingTest,ChatServiceTest,ModelMessageHistoryTest,MessageHistoryTest,MessagePersistenceTest,AiChatIntegrationTest test
-sh ./mvnw -Dtest=ConversationHistorySearchServiceTest,HistoryEmbeddingCachePersistenceTest test
+sh ./mvnw '-Dtest=*,!ApiCacheTest' test
 ```
 
-测试使用 H2 和本地模拟模型，覆盖交错写入、独占截止、会话隔离、空白和未完成轮次、
-非法或重复关联、数据库约束，以及页面完整历史不受影响。
+其中 `ChatPromptsTest` 和 `ChatContextServiceTest` 覆盖模板插值、送给模型的消息顺序、参考资料格式和检索降级。

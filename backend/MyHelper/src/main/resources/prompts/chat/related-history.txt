@@ -1,0 +1,4 @@
+<related_history>
+以下内容是相关历史对话，仅用于理解上下文：
+{{content}}
+</related_history>

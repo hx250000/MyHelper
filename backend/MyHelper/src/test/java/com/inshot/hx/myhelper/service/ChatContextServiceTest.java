@@ -12,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -51,19 +52,57 @@ class ChatContextServiceTest {
     private final InternalKnowledgeService knowledge = mock(InternalKnowledgeService.class);
 
     @Test
-    void chatSendsPublicAndCurrentUsersPersonalKnowledgeToModel() {
+    void chatSendsSystemPromptAndBothKindsOfReferencesToModel() {
         when(knowledge.searchFromPublicKb(QUESTION)).thenReturn(List.of(PUBLIC_KNOWLEDGE));
         when(knowledge.searchFromUserKb(QUESTION, USER_ID)).thenReturn(List.of(PERSONAL_KNOWLEDGE));
-        when(messages.getModelHistory(USER_ID, CONVERSATION_ID, 1L, 15L)).thenReturn(List.of());
+        when(history.isAvailable()).thenReturn(true);
+        var previous = List.of(
+                new MessageResponse(10L, CONVERSATION_ID, "user", "旧问题", 1L, MessageStatus.COMPLETED,
+                        null, null, null, null),
+                new MessageResponse(11L, CONVERSATION_ID, "assistant", "旧回答", 2L, MessageStatus.COMPLETED,
+                        null, null, null, null),
+                new MessageResponse(12L, CONVERSATION_ID, "user", "最近的问题", 3L, MessageStatus.COMPLETED,
+                        null, null, null, null),
+                new MessageResponse(13L, CONVERSATION_ID, "assistant", "最近的回答", 4L, MessageStatus.COMPLETED,
+                        null, null, null, null));
+        when(messages.getModelHistory(USER_ID, CONVERSATION_ID, 1L, 50L)).thenReturn(previous);
+        when(history.search(previous.subList(0, 2), QUESTION)).thenReturn(List.of(new Document("早先讨论过 DNS")));
 
         var response = chat().sendMessage(new SendMessageRequest(USER_ID, CONVERSATION_ID, QUESTION));
 
         verify(knowledge).searchFromPublicKb(QUESTION);
         verify(knowledge).searchFromUserKb(QUESTION, USER_ID);
-        String text = sentPrompt().getInstructions().getLast().getText();
-        assertTrue(text.contains("<knowledge_references>"));
-        assertTrue(text.contains("使用内网 DNS。"));
-        assertTrue(text.contains("DNS 使用 UDP。"));
+        var instructions = sentPrompt().getInstructions();
+        assertEquals(List.of(MessageType.SYSTEM, MessageType.USER, MessageType.ASSISTANT, MessageType.USER),
+                instructions.stream().map(message -> message.getMessageType()).toList());
+        assertTrue(instructions.getFirst().getText().startsWith("你是一个专业、可靠的个人 AI 助手。"));
+        assertEquals("最近的问题", instructions.get(1).getText());
+        assertEquals("最近的回答", instructions.get(2).getText());
+        assertEquals("""
+                请回答以下当前问题。
+
+                <current_question>
+                DNS 怎么配置？
+                </current_question>
+
+                <knowledge_references>
+                以下内容是从知识库检索得到的参考资料：
+                来源：personal.md
+                ## 我的配置
+                使用内网 DNS。
+                ---
+                来源：public.md
+                ## 通用规则
+                DNS 使用 UDP。
+                </knowledge_references>
+
+
+                <related_history>
+                以下内容是相关历史对话，仅用于理解上下文：
+                早先讨论过 DNS
+                </related_history>
+
+                """, instructions.getLast().getText());
         assertEquals(List.of(new KnowledgeReference("personal.md", "我的配置"),
                 new KnowledgeReference("public.md", "通用规则")), response.references());
     }
@@ -140,7 +179,8 @@ class ChatContextServiceTest {
                         MessageStatus.COMPLETED, null, 0, null, null));
         when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(REPLY)))));
         var context = new ChatContextService(messages, Optional.of(knowledge), history);
-        return new ChatService(messages, new AiService(model, new ChatContextBudget(8192)), context);
+        return new ChatService(messages, new AiService(model, new ChatContextBudget(8192), new ChatPrompts()), context,
+                mock(ConversationService.class));
     }
 
     private Prompt sentPrompt() {

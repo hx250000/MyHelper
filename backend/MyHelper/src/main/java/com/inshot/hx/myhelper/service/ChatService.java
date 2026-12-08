@@ -6,14 +6,9 @@ import com.inshot.hx.myhelper.dto.request.SendMessageRequest;
 import com.inshot.hx.myhelper.dto.response.MessageResponse;
 import com.inshot.hx.myhelper.dto.response.SendMessageResponse;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.util.Optional;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -22,14 +17,14 @@ public class ChatService {
     private final MessageService messageService;
     private final AiService aiService;
     private final ChatContextService chatContextService;
+    private final ConversationService conversationService;
 
-    private final Set<Long> busyConversations = ConcurrentHashMap.newKeySet();
-
-    @Autowired
-    public ChatService(MessageService messageService, AiService aiService, ChatContextService chatContextService) {
+    public ChatService(MessageService messageService, AiService aiService, ChatContextService chatContextService,
+                       ConversationService conversationService) {
         this.messageService = messageService;
         this.aiService = aiService;
         this.chatContextService = chatContextService;
+        this.conversationService = conversationService;
     }
 
     /** 单轮同步发送；数据库操作各自提交，模型调用期间不持有数据库事务。 */
@@ -42,16 +37,12 @@ public class ChatService {
             throw new BusinessException(ResultCode.BAD_REQUEST, "会话 ID 必须为正整数");
         }
 
-        if (!busyConversations.add(conversationId)) {
-            log.warn("发送消息失败：该会话上一轮回复尚未完成，拒绝并发发送，userId={}, conversationId={}",
-                    request.userId(), conversationId);
-            throw new BusinessException(ResultCode.CONFLICT, "本轮对话未完成，请等待对话完成后发送");
-        }
+        conversationService.acquireChat(conversationId, request.userId());
         log.info("对话{}进入处理中", conversationId);
         try {
             return processMessage(request);
         } finally {
-            busyConversations.remove(conversationId);
+            conversationService.releaseChat(conversationId);
             log.info("对话{}处理结束，已释放处理中状态", conversationId);
         }
     }

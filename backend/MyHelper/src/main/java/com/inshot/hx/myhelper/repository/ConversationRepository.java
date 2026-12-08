@@ -8,6 +8,7 @@ import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -22,5 +23,13 @@ public interface ConversationRepository extends JpaRepository<Conversation, Long
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from Conversation c where c.id = :id")
     Optional<Conversation> findByIdForUpdate(@Param("id") Long id);
-    
+
+    @Modifying
+    @Query(value = "update conversation set busy = true where id = :id and busy = false and deleted = false",
+            nativeQuery = true)
+    int acquireChat(@Param("id") Long id);
+
+    @Modifying
+    @Query(value = "update conversation set busy = false where id = :id", nativeQuery = true)
+    void releaseChat(@Param("id") Long id);
 }

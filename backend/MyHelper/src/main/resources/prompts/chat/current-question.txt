@@ -1,0 +1,9 @@
+请回答以下当前问题。
+
+<current_question>
+{{question}}
+</current_question>
+
+{{knowledgeSection}}
+
+{{historySection}}

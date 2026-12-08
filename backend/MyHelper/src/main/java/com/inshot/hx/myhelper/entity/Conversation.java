@@ -16,6 +16,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.annotations.ColumnDefault;
 
 import java.util.Objects;
 
@@ -49,6 +50,11 @@ public class Conversation extends BaseTimeEntity {
     @Setter
     @Column(name = "deleted", nullable = false)
     private boolean deleted = false;
+
+    /** 只通过会话发送占用的专用 SQL 更新，普通实体写入不会覆盖该字段。 */
+    @Column(name = "busy", nullable = false, updatable = false)
+    @ColumnDefault("false")
+    private boolean busy;
 
     public Conversation(User user) {
         this.user = Objects.requireNonNull(user, () -> {

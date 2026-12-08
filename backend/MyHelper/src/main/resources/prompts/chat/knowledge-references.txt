@@ -1,0 +1,4 @@
+<knowledge_references>
+以下内容是从知识库检索得到的参考资料：
+{{content}}
+</knowledge_references>
