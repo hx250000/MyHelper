@@ -7,9 +7,11 @@
 
 1. 前端正式模式向 `POST /api/chat/send` 提交 `userId`、`conversationId`、`content`，由 `ChatController` 转给 `ChatService`。
 2. `ChatService` 检查会话 ID、拒绝同一实例内同会话并发发送，并在入库前校验问题内容和输入 Token 预算。`MessageService` 在短事务中检查会话归属、锁定会话行并分配消息序号，保存本轮问题。
-3. `ChatContextService` 以问题的序号为独占截止点，读取同会话已完成的问答。有 embedding 时最多读取 100 轮，最近 1 轮作为对话消息，其余轮次参与语义检索；没有 embedding 时取最近 15 轮作为对话历史候选。共享知识库开启时另外检索当前问题。
+3. `ChatContextService` 以问题的序号为独占截止点，读取同会话已完成的问答。有 embedding 时最多读取 50 轮，最近 1 轮作为对话消息，其余轮次参与语义检索；没有 embedding 时取最近 15 轮作为对话历史候选。知识库开启时，用当前问题分别检索 Qdrant 公共库和该用户的个人库，合并结果后交给 `AiService`，个人片段排在公共片段之前。MySQL 知识库不参与这条聊天链路。
 4. `AiService` 把近期问答、语义命中的旧问答、知识片段和当前问题按预算组织成 Prompt，在数据库事务外同步调用模型。旧问答的语义命中是参考资料，不作为新的对话轮次。
 5. `MessageService` 在另一个短事务中保存 AI 回复并关联本轮问题。接口返回两条消息和实际进入 Prompt 的知识出处。若落库后生成失败，问题不会回滚；无论成功或失败，`ChatService` 都会释放会话的发送占用。
+
+关闭知识库时不会初始化 Qdrant。正式聊天中，公共库和个人库分别降级：一路检索报错时仍使用另一路的命中，两路都失败时不附加知识库资料，仍调用聊天模型。历史语义检索报错时，使用最近最多 15 轮完整对话。降级只影响当前请求，不改变知识库管理接口或聊天模型的错误行为，也不会把未取得的资料列为引用。
 
 ## AiService 内部流程
 
@@ -41,7 +43,7 @@ aiService.chat(dialogueHistory, question, knowledge, historyReferences);
 `buildCurrentMessage` 将不同用途的资料放进**当前用户消息**，而不是把检索到的旧对话伪装成新的聊天轮次：
 
 1. 先用 `fitPromptSection` 尝试加入 `historyReferences`，单独上限为 512 tokens。
-2. 再用 `fitPromptSection` 尝试加入知识库文档，单独上限为 1024 tokens。
+2. 再用 `fitPromptSection` 尝试加入知识库文档，公共和个人片段共用 1024 tokens 上限。
 3. 对知识文档，`formatKnowledgeSnippet` 在有来源元数据时添加“来源”标记；`toKnowledgeReference` 从来源元数据和首行 Markdown 标题生成接口返回的引用。
 
 两个参考资料段分别按输入顺序逐条尝试。每次尝试都会重新渲染候选 prompt 并估算 token；超过该段上限或剩余总预算的文档不纳入，后续文档仍会继续尝试。空白文档文本会跳过。

@@ -3,6 +3,7 @@ package com.inshot.hx.myhelper.service;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
+import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
 import com.inshot.hx.myhelper.entity.enums.KnowledgeVisibility;
 import com.inshot.hx.myhelper.repository.KnowledgeChunkRepository.ReadableChunk;
 import com.inshot.hx.myhelper.service.KnowledgeStorageService.IndexedChunk;
@@ -63,7 +64,7 @@ public class PersistentKnowledgeService {
     public KnowledgeIndexResult indexMarkdown(String userId, MultipartFile file) {
         validateUserId(userId);
         storage.requireUser(userId);
-        var markdown = InternalKnowledgeService.parseMarkdown(file);
+        var markdown = InternalKnowledgeService.parseMarkdown(file, KnowledgeMetadata.PRIVATE,userId);
         if (markdown.filename().codePointCount(0, markdown.filename().length()) > 255) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "Markdown 文件名不能超过 255 个字符");
         }

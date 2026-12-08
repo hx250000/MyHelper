@@ -103,7 +103,6 @@ public class AiService {
                 Math.max(0, current.tokens() - questionTokens - current.historyTokens()),
                 history.size(), selectedHistory.messages().size(), historyReferences.size(),
                 current.includedHistory(), knowledge.size(), current.includedChunks());
-        log.info("Processing message: {}", messages);
         var response = callModel(new Prompt(messages), estimates, message.length());
         return new ChatResult(response, current.references());
     }

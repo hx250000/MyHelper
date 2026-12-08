@@ -1,33 +1,34 @@
 package com.inshot.hx.myhelper.service;
 
+import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.dto.response.MessageResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.function.Supplier;
 
 /** 为已保存的用户问题准备对话历史和检索资料，不构建 Prompt 或调用聊天模型。 */
 @Slf4j
 @Service
 public class ChatContextService {
 
-    private static final long MAX_MODEL_HISTORY_ROUNDS = 15;
+    private static final int MAX_MODEL_HISTORY_ROUNDS = 15;
     private static final long MAX_HISTORY_SEARCH_ROUNDS = 50;
     private static final int RECENT_HISTORY_ROUNDS = 1;
 
     private final MessageService messageService;
     private final Optional<InternalKnowledgeService> internalKnowledgeService;
-    private final Optional<PersistentKnowledgeService> persistentKnowledgeService;
     private final ConversationHistorySearchService historySearchService;
 
     public ChatContextService(MessageService messageService, Optional<InternalKnowledgeService> internalKnowledgeService,
-                              Optional<PersistentKnowledgeService> persistentKnowledgeService,
                               ConversationHistorySearchService historySearchService) {
         this.messageService = messageService;
         this.internalKnowledgeService = internalKnowledgeService;
-        this.persistentKnowledgeService = persistentKnowledgeService;
         this.historySearchService = historySearchService;
     }
 
@@ -35,8 +36,7 @@ public class ChatContextService {
         long conversationId = userMessage.conversationId();
         String question = userMessage.content();
         HistorySearchResult history = searchHistory(userId, userMessage);
-        //List<Document> knowledgePersistent = searchKnowledgePersistent(userId, conversationId, question);
-        List<Document> knowledge = searchKnowledge(conversationId, question);
+        List<Document> knowledge = searchKnowledge(userId, conversationId, question);
         return new ChatContext(history.dialogueHistory(), knowledge, history.references());
     }
 
@@ -44,38 +44,62 @@ public class ChatContextService {
         long conversationId = userMessage.conversationId();
         String question = userMessage.content();
         boolean semanticSearchAvailable = historySearchService.isAvailable();
-        // 若检索功能开启，取最近MAX_HISTORY_SEARCH_ROUNDS轮次进行信息搜索；否则直接截取最近MAX_MODEL_HISTORY_ROUNDS传递
+        // 未配置 embedding 时直接读取普通聊天所需的轮次，无需为语义检索多读历史。
         long historyRounds = semanticSearchAvailable ? MAX_HISTORY_SEARCH_ROUNDS : MAX_MODEL_HISTORY_ROUNDS;
-        // 最近的完整问答轮次
         List<MessageResponse> dialogueHistory = messageService.getModelHistory(
                 userId, conversationId, userMessage.sequence(), historyRounds);
-        List<Document> historyReferences = List.of();
         int recentMessageStart = dialogueHistory.size() - RECENT_HISTORY_ROUNDS * 2;
-        // 如果语义检索可用，则对最近的完整问答轮次进行检索，并保留最近RECENT_HISTORY_ROUNDS轮直接返回
+        // 只检索较早的轮次，最近的完整问答仍作为普通对话消息。
         if (semanticSearchAvailable && recentMessageStart > 0) {
-            historyReferences = historySearchService.search(dialogueHistory.subList(0, recentMessageStart), question);
-            // 近期的对话记录
-            dialogueHistory = dialogueHistory.subList(recentMessageStart, dialogueHistory.size());
+            var historyReferences = tryRetrieve(conversationId, "历史语义检索",
+                    () -> historySearchService.search(dialogueHistory.subList(0, recentMessageStart), question));
+            // 检索成功但没有命中仍属正常；只有检索报错才走回退。
+            if (historyReferences.isPresent()) {
+                return new HistorySearchResult(dialogueHistory.subList(recentMessageStart, dialogueHistory.size()),
+                        historyReferences.get());
+            }
+            // 已配置 embedding，但本次调用失败：复用已读取的历史，不再查库。
+            int fallbackStart = Math.max(0, dialogueHistory.size() - MAX_MODEL_HISTORY_ROUNDS * 2);
+            return new HistorySearchResult(dialogueHistory.subList(fallbackStart, dialogueHistory.size()), List.of());
         } else if (!semanticSearchAvailable && !dialogueHistory.isEmpty()) {
             log.info("未配置 embedding，保留最近{}轮对话历史，不进行语义检索", MAX_MODEL_HISTORY_ROUNDS);
         }
-        return new HistorySearchResult(dialogueHistory, historyReferences);
+        return new HistorySearchResult(dialogueHistory, List.of());
     }
 
-    private List<Document> searchKnowledge(long conversationId, String question) {
+    private List<Document> searchKnowledge(String userId, long conversationId, String question) {
         return internalKnowledgeService.map(service -> {
-            var results = service.search(question);
-            log.info("对话{}已完成知识库检索，检索到{}条相关知识", conversationId, results.size());
-            return results;
+            var publicHits = tryRetrieve(conversationId, "公共知识库检索", () -> service.searchFromPublicKb(question))
+                    .orElseGet(List::of);
+            var personalHits = tryRetrieve(conversationId, "个人知识库检索", () -> service.searchFromUserKb(question, userId))
+                    .orElseGet(List::of);
+            // 知识库资料共用一份 Prompt 预算，优先尝试纳入个人资料。
+            var knowledge = new ArrayList<>(personalHits);
+            knowledge.addAll(publicHits);
+            log.info("对话{}知识库检索结果，公共{}条，个人{}条",
+                    conversationId, publicHits.size(), personalHits.size());
+            return List.copyOf(knowledge);
         }).orElseGet(List::of);
     }
 
-    private List<Document> searchKnowledgePersistent(String userId, long conversationId, String question) {
-        return persistentKnowledgeService.map(service -> {
-            var results = service.search(userId, question);
-            log.info("对话{}已完成知识库检索，检索到{}条相关知识", conversationId, results.size());
-            return results;
-        }).orElseGet(List::of);
+    /** 仅在聊天流程中降级可选检索；知识库管理、业务校验和取消仍按原有方式报错。 */
+    private static Optional<List<Document>> tryRetrieve(long conversationId, String stage,
+                                                         Supplier<List<Document>> retrieval) {
+        try {
+            return Optional.of(retrieval.get());
+        } catch (RuntimeException exception) {
+            if (exception.getCause() instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (Thread.currentThread().isInterrupted() || exception instanceof CancellationException
+                    || (exception instanceof BusinessException business && business.getResultCode().httpStatus().is4xxClientError())) {
+                throw exception;
+            }
+            // 上游异常可能携带请求正文或凭据，仅记录类型。
+            log.warn("{}失败，跳过本次检索：conversationId={}, exceptionType={}",
+                    stage, conversationId, exception.getClass().getSimpleName());
+            return Optional.empty();
+        }
     }
 
     private record HistorySearchResult(List<MessageResponse> dialogueHistory, List<Document> references) {

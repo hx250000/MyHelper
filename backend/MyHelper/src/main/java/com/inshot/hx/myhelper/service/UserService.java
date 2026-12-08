@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.Optional;
 
 @Slf4j
 @Service
@@ -78,6 +79,15 @@ public class UserService {
             log.error("用户注册失败：保存时发生非用户名重复的数据完整性异常，userId={}", user.getId(), exception);
             throw exception;
         }
+    }
+
+    public User validateUser(String userId){
+        if (userId==null||userId.isEmpty()){
+            throw new BusinessException("用户名不能为空");
+        }
+        User user=userRepository.findById(userId)
+                .orElseThrow(()->new BusinessException("用户不存在！"));
+        return user;
     }
 
 }

@@ -2,6 +2,7 @@ package com.inshot.hx.myhelper;
 
 import com.inshot.hx.myhelper.service.ChatService;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
+import io.qdrant.client.QdrantClient;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -34,6 +35,7 @@ class MyHelperApplicationTests {
         assertNotNull(context.getBean(ChatService.class));
         assertTrue(context.getBeansOfType(InternalKnowledgeService.class).isEmpty());
         assertTrue(context.getBeansOfType(VectorStore.class).isEmpty());
+        assertTrue(context.getBeansOfType(QdrantClient.class).isEmpty());
         assertTrue(context.getBeansOfType(EmbeddingModel.class).isEmpty());
     }
 

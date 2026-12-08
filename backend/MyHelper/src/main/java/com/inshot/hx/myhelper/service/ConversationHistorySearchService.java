@@ -27,6 +27,7 @@ public class ConversationHistorySearchService {
         this.embeddingCache = embeddingCache;
     }
 
+    /** 仅检查是否注入了 EmbeddingModel，不发起请求，也不保证上游服务可达。 */
     public boolean isAvailable() {
         return embeddingModel.isPresent();
     }

@@ -1,10 +1,11 @@
 package com.inshot.hx.myhelper.service;
 
-import com.inshot.hx.myhelper.common.api.ApiResponse;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.dto.response.DebugSnapshot;
+import com.inshot.hx.myhelper.dto.response.KnowledgeDocumentSummary;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
+import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.WithPayloadSelectorFactory;
 import io.qdrant.client.WithVectorsSelectorFactory;
@@ -14,6 +15,8 @@ import io.qdrant.client.grpc.JsonWithInt.Value;
 import io.qdrant.client.grpc.Points.RetrievedPoint;
 import io.qdrant.client.grpc.Points.ScrollPoints;
 import io.qdrant.client.grpc.Points.ScrollResponse;
+import io.qdrant.client.grpc.Common.Condition;
+import io.qdrant.client.grpc.Common.IsNullCondition;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
 import org.springframework.ai.document.Document;
@@ -26,7 +29,6 @@ import org.springframework.ai.vectorstore.qdrant.autoconfigure.QdrantVectorStore
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -43,6 +45,7 @@ import static io.qdrant.client.ConditionFactory.matchKeyword;
 public class InternalKnowledgeService {
     private static final long MAX_DOCUMENT_BYTES = 4L * 1024 * 1024;
     private static final int QDRANT_SCROLL_PAGE_SIZE = 256;
+    private static final String PUBLIC_OWNER_ID = "public";
     static final String SOURCE_METADATA = "source";
     static final int TOP_K = 5;
     static final double SIMILARITY_THRESHOLD = 0.6;
@@ -51,6 +54,8 @@ public class InternalKnowledgeService {
     private final QdrantClient qdrantClient;
     private final String collectionName;
     private final String contentFieldName;
+
+    private final UserService userService;
 
     private static final Pattern SECTION_START =
             Pattern.compile("(?m)^(?= {0,3}##[ \\t]+\\S)");
@@ -72,23 +77,33 @@ public class InternalKnowledgeService {
     };
 
     public InternalKnowledgeService(VectorStore vectorStore, QdrantClient qdrantClient,
-                                    QdrantVectorStoreProperties qdrantProperties) {
+                                    QdrantVectorStoreProperties qdrantProperties, UserService userService) {
         this.vectorStore = vectorStore;
         this.qdrantClient = qdrantClient;
         this.collectionName = qdrantProperties.getCollectionName();
         this.contentFieldName = qdrantProperties.getContentFieldName();
+        this.userService = userService;
+    }
+
+    public synchronized KnowledgeIndexResult publicIndexMarkdown(MultipartFile file) {
+        return indexMarkdown(file, KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID);
+    }
+
+    public synchronized KnowledgeIndexResult userIndexMarkdown(MultipartFile file, String userId) {
+        userService.validateUser(userId);
+        return indexMarkdown(file, KnowledgeMetadata.PRIVATE, userId);
     }
 
     // 索引 Markdown 文件，上传同名文件时删除旧索引
-    public synchronized KnowledgeIndexResult indexMarkdown(MultipartFile file) {
-        var markdown = parseMarkdown(file);
+    public synchronized KnowledgeIndexResult indexMarkdown(MultipartFile file, String type, String owner) {
+        var markdown = parseMarkdown(file, type, owner);
         String source = markdown.filename();
         List<Document> chunks = markdown.chunks();
 
         // 查询旧版本的 Chunk ID
         List<String> oldIds;
         try {
-            oldIds = getDocumentPointIds(source);
+            oldIds = getDocumentPointIds(source, type, owner);
         } catch (RuntimeException exception) {
             log.warn("查询旧文档索引失败：source={}", source, exception);
             throw new BusinessException(
@@ -96,7 +111,6 @@ public class InternalKnowledgeService {
                     "查询原有文档索引失败，请稍后重试"
             );
         }
-
         // 获取本次新 Chunk 的 ID
         List<String> newIds = chunks.stream()
                 .map(Document::getId)
@@ -111,46 +125,43 @@ public class InternalKnowledgeService {
                     source, chunks.size(), exception.getClass().getName(), exception
             );
             // 写入失败，尽力清理本次新数据
-            try {
-                vectorStore.delete(newIds);
-            } catch (RuntimeException cleanupException) {
-                log.error(
-                        "清理上传失败产生的新索引时发生异常：source={}, newIds={}",
-                        source, newIds, cleanupException
-                );
-            }
+            vectorStore.delete(newIds);
             throw new BusinessException(
                     ResultCode.AI_UNAVAILABLE,
                     "文档索引失败，请检查 embedding 服务和向量数据库配置后重试"
             );
         }
-        // 新版本写入成功，再删除旧版本
+        // 删除旧版本
         if (!oldIds.isEmpty()) {
-            try {
-                vectorStore.delete(oldIds);
-            } catch (RuntimeException exception) {
-                // 新版本已经写入成功，旧版本清理失败不应再报告为上传失败
-                log.warn(
-                        "新文档索引已写入，但旧版本清理失败：source={}, oldChunkCount={}",
-                        source, oldIds.size(), exception
-                );
-            }
+            vectorStore.delete(oldIds);
         }
 
         return new KnowledgeIndexResult(null, source, chunks.size());
     }
 
-    public String deleteDocument(String source) {
-        var filter = new FilterExpressionBuilder()
-                .eq(SOURCE_METADATA, source)
-                .build();
+    public String publicDeleteDocument(String source) {
+        return deleteDocument(source, KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID);
+    }
 
-        vectorStore.delete(filter);
+    public String userDeleteDocument(String source, String userId) {
+        return deleteDocument(source, KnowledgeMetadata.PRIVATE, userId);
+    }
+
+    public synchronized String deleteDocument(String source, String type, String owner) {
+        List<String> ids = getDocumentPointIds(source, type, owner);
+        if (!ids.isEmpty()) {
+            try {
+                vectorStore.delete(ids);
+            } catch (Exception e) {
+                log.error("删除失败，{}", e.getMessage(), e);
+                throw e;
+            }
+        }
         return source;
     }
 
     /** 内存与数据库上传共用同一份切片规则，并保留不参与切片的原文。 */
-    static ParsedMarkdown parseMarkdown(MultipartFile file) {
+    static ParsedMarkdown parseMarkdown(MultipartFile file, String type, String owner) {
         //检查文件名和文件大小
         if (file == null || file.isEmpty()) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "请上传非空 Markdown 文档");
@@ -177,6 +188,15 @@ public class InternalKnowledgeService {
         };
         var reader = new TextReader(resource);
         reader.getCustomMetadata().put(SOURCE_METADATA, source);
+        reader.getCustomMetadata().put(
+                KnowledgeMetadata.KNOWLEDGE_TYPE,
+                type
+        );
+
+        reader.getCustomMetadata().put(
+                KnowledgeMetadata.OWNER_ID,
+                owner
+        );
         Document original = reader.read().getFirst();
         List<Document> chunks = TEXT_SPLITTER.split(original);
         if (chunks.stream().noneMatch(document -> StringUtils.hasText(document.getText()))) {
@@ -199,28 +219,110 @@ public class InternalKnowledgeService {
         return filename;
     }
 
-    // 搜索知识库
-    public List<Document> search(String query) {
+    public List<Document> searchFromPublicKb(String query) {
+        return search(query, KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID);
+    }
+
+    /** 仅检索指定用户的私有切片；调用方负责提供已认证的用户 ID。 */
+    public List<Document> searchFromUserKb(String query, String userId) {
+        userService.validateUser(userId);
+        return search(query, KnowledgeMetadata.PRIVATE, userId);
+    }
+
+    private List<Document> search(String query, String type, String ownerId) {
+        if (!StringUtils.hasText(query)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "知识库查询内容不能为空");
+        }
+        var filters = new FilterExpressionBuilder();
         SearchRequest request = SearchRequest.builder()
                 .query(query)
                 .topK(TOP_K)
                 .similarityThreshold(SIMILARITY_THRESHOLD)
+                .filterExpression(filters.and(
+                        filters.eq(KnowledgeMetadata.KNOWLEDGE_TYPE, type),
+                        filters.eq(KnowledgeMetadata.OWNER_ID, ownerId)
+                ).build())
                 .build();
         return vectorStore.similaritySearch(request);
     }
 
+    public List<KnowledgeDocumentSummary> listPublicDocuments() {
+        return listDocuments(KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID);
+    }
+
+    public List<KnowledgeDocumentSummary> listUserDocuments(String userId) {
+        userService.validateUser(userId);
+        return listDocuments(KnowledgeMetadata.PRIVATE, userId);
+    }
+
+    private synchronized List<KnowledgeDocumentSummary> listDocuments(String type, String ownerId) {
+        var filter = Filter.newBuilder()
+                .addMust(matchKeyword(KnowledgeMetadata.KNOWLEDGE_TYPE, type))
+                .addMust(matchKeyword(KnowledgeMetadata.OWNER_ID, ownerId))
+                .build();
+        var request = ScrollPoints.newBuilder()
+                .setCollectionName(collectionName)
+                .setFilter(filter)
+                .setLimit(QDRANT_SCROLL_PAGE_SIZE)
+                .setWithPayload(WithPayloadSelectorFactory.include(List.of(SOURCE_METADATA)))
+                .setWithVectors(WithVectorsSelectorFactory.enable(false));
+
+        var chunkCounts = new TreeMap<String, Integer>();
+        var seenOffsets = new HashSet<PointId>();
+        while (true) {
+            ScrollResponse response = scroll(request.build());
+            for (var point : response.getResultList()) {
+                var source = point.getPayloadOrDefault(SOURCE_METADATA, Value.getDefaultInstance());
+                if (source.hasStringValue() && StringUtils.hasText(source.getStringValue())) {
+                    chunkCounts.merge(source.getStringValue(), 1, Integer::sum);
+                }
+            }
+            if (!response.hasNextPageOffset()) break;
+
+            var offset = response.getNextPageOffset();
+            if (!seenOffsets.add(offset)) {
+                throw new IllegalStateException("Qdrant scroll 返回了重复的分页游标");
+            }
+            request.setOffset(offset);
+        }
+
+        return chunkCounts.entrySet().stream()
+                .map(entry -> new KnowledgeDocumentSummary(entry.getKey(), entry.getValue(), ownerId))
+                .toList();
+    }
+
     // 根据文档名查询chunk
-    private List<String> getDocumentPointIds(String source) {
+    private List<String> getDocumentPointIds(
+            String source,
+            String type,
+            String owner
+    ) {
         var ids = new ArrayList<String>();
         PointId offset = null;
         var seenOffsets = new HashSet<PointId>();
 
         while (true) {
+            var filterBuilder = Filter.newBuilder()
+                    .addMust(matchKeyword(SOURCE_METADATA, source))
+                    .addMust(matchKeyword(KnowledgeMetadata.KNOWLEDGE_TYPE, type));
+
+            if (owner != null) {
+                filterBuilder.addMust(
+                        matchKeyword(KnowledgeMetadata.OWNER_ID, owner)
+                );
+            } else {
+                filterBuilder.addMust(
+                        Condition.newBuilder()
+                                .setIsNull(IsNullCondition.newBuilder()
+                                        .setKey(KnowledgeMetadata.OWNER_ID)
+                                        .build())
+                                .build()
+                );
+            }
+
             var request = ScrollPoints.newBuilder()
                     .setCollectionName(collectionName)
-                    .setFilter(Filter.newBuilder()
-                            .addMust(matchKeyword(SOURCE_METADATA, source))
-                            .build())
+                    .setFilter(filterBuilder.build())
                     .setLimit(QDRANT_SCROLL_PAGE_SIZE)
                     .setWithPayload(WithPayloadSelectorFactory.enable(false))
                     .setWithVectors(WithVectorsSelectorFactory.enable(false));
@@ -296,11 +398,11 @@ public class InternalKnowledgeService {
             return qdrantClient.scrollAsync(request).get();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            log.warn("读取 Qdrant 调试快照时被中断，collection={}", collectionName, exception);
-            throw new IllegalStateException("读取 Qdrant 调试快照时被中断", exception);
+            log.warn("读取 Qdrant 分页数据时被中断，collection={}", collectionName, exception);
+            throw new IllegalStateException("读取 Qdrant 分页数据时被中断", exception);
         } catch (java.util.concurrent.ExecutionException exception) {
-            log.warn("读取 Qdrant 调试快照失败，collection={}", collectionName, exception.getCause());
-            throw new IllegalStateException("读取 Qdrant 调试快照失败", exception.getCause());
+            log.warn("读取 Qdrant 分页数据失败，collection={}", collectionName, exception.getCause());
+            throw new IllegalStateException("读取 Qdrant 分页数据失败", exception.getCause());
         }
     }
 
