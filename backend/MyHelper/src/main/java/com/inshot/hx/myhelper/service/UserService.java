@@ -81,6 +81,10 @@ public class UserService {
         }
     }
 
+    public User getUser(String userId){
+        return validateUser(userId);
+    }
+
     public User validateUser(String userId){
         if (userId==null||userId.isEmpty()){
             throw new BusinessException("用户名不能为空");
@@ -89,5 +93,4 @@ public class UserService {
                 .orElseThrow(()->new BusinessException("用户不存在！"));
         return user;
     }
-
 }

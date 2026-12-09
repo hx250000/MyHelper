@@ -2,16 +2,21 @@
 
 `MessageService.getModelHistory(userId, conversationId, beforeSequence, maxRounds)`
 用于取得同一会话最近的完整问答，与前端展示用的 `getHistoryForUser` 分开。
+聊天代码位于[后端 chat 包](../src/main/java/com/inshot/hx/myhelper/chat/)；HTTP 参数与响应字段见 [API 文档](api.md#会话与消息)。
 
 ## 发送消息链路
 
-1. 前端正式模式向 `POST /api/chat/send` 提交 `userId`、`conversationId`、`content`，由 `ChatController` 转给 `ChatService`。
+1. 聊天页向 `POST /api/chat/send` 提交 `userId`、`conversationId`、`content`，由 `ChatController` 转给 `ChatService`。
 2. `ChatService` 检查会话 ID，再由 `ConversationService` 校验会话归属并在短事务内原子地将 `conversation.busy` 设为 `true`；同一会话已在生成回复时返回 `409`。问题内容和输入 Token 预算校验通过后，`MessageService` 在另一个短事务中锁定会话行、分配消息序号并保存本轮问题。
 3. `ChatContextService` 以问题的序号为独占截止点，读取同会话已完成的问答。有 embedding 时最多读取 50 轮，最近 1 轮作为对话消息，其余轮次参与语义检索；没有 embedding 时取最近 15 轮作为对话历史候选。知识库开启时，用当前问题分别检索 Qdrant 公共库和该用户的个人库，合并结果后交给 `AiService`，个人片段排在公共片段之前。MySQL 知识库不参与这条聊天链路。
 4. `AiService` 把近期问答、语义命中的旧问答、知识片段和当前问题按预算组织成 Prompt，在数据库事务外同步调用模型。旧问答的语义命中是参考资料，不作为新的对话轮次。
-5. `MessageService` 在另一个短事务中保存 AI 回复并关联本轮问题。接口返回两条消息和实际进入 Prompt 的知识出处。若落库后生成失败，问题不会回滚；请求正常结束或抛出异常时，`ChatService` 都会在短事务中把 `conversation.busy` 恢复为 `false`。
+5. `MessageService` 在另一个短事务中保存 AI 回复并关联本轮问题。对仍用默认标题的会话，首个完整问答保存后只提交后台标题任务，不等模型生成标题。接口返回两条消息、实际进入 Prompt 的知识出处及 `conversationTitlePending`（是否已入队），旧字段 `conversationTitle` 保留为 `null`。若问题落库后回复生成失败，问题不会回滚；请求正常结束或抛出异常时，`ChatService` 都会在短事务中把 `conversation.busy` 恢复为 `false`。
 
-关闭知识库时不会初始化 Qdrant。正式聊天中，公共库和个人库分别降级：一路检索报错时仍使用另一路的命中，两路都失败时不附加知识库资料，仍调用聊天模型。历史语义检索报错时，使用最近最多 15 轮完整对话。降级只影响当前请求，不改变知识库管理接口或聊天模型的错误行为，也不会把未取得的资料列为引用。
+关闭知识库时不会初始化 Qdrant；配置 embedding 后仍可语义检索历史问答。正式聊天中，公共库和个人库分别降级：一路可降级的检索错误不影响另一路，两路都失败时不附加知识库资料，仍调用聊天模型。历史语义检索出现可降级的错误时，使用最近最多 15 轮完整对话。业务 4xx、取消或中断不会被吞掉。降级只影响当前请求，不改变知识库管理接口或聊天模型的错误行为，也不会把未取得的资料列为引用。
+
+后台标题使用单独的单线程执行器，最多等待 16 个任务。模型只接收首轮问题和回复，生成上限为 256 个输出 token，保存的标题最多 40 个字符。输出仅在会话仍未改名、未删除时写入。队列满、进程重启或生成失败时保留默认标题，后续轮次不补生成，不影响正文或会话占用。页面收到 `conversationTitlePending=true` 时，最多约两分钟通过会话列表刷新标题；超出窗口才完成的标题会在重新连接或打开页面后显示。
+
+聊天端点为 DeepSeek 官方 `api.deepseek.com` 时，共享聊天模型为正文、调试聊天和后台标题请求发送 `thinking: {"type": "disabled"}`。切换到其他供应商时不自动发送此 DeepSeek 专用字段；embedding 配置不变。
 
 ## AiService 内部流程
 
@@ -22,7 +27,7 @@
 正式聊天由 `ChatService` 调用完整入口：
 
 ```java
-aiService.chat(dialogueHistory, question, knowledge, historyReferences);
+aiService.chat(conversationId, dialogueHistory, question, knowledge, historyReferences);
 ```
 
 完整入口依次执行：
@@ -57,6 +62,7 @@ aiService.chat(dialogueHistory, question, knowledge, historyReferences);
 - `system.txt`：助手角色、回答规则和资料的信任边界。
 - `current-question.txt`：带参考资料时的当前问题模板，保留 `{{question}}`、`{{knowledgeSection}}`、`{{historySection}}` 各一次。
 - `knowledge-references.txt`、`related-history.txt`：各自的参考资料模板，分别保留 `{{content}}` 一次；没有对应资料时不渲染该段。
+- `title-system.txt`、`title-turn.txt`：首轮标题的生成规则和问答模板；后者保留 `{{question}}`、`{{answer}}` 各一次。
 
 修改文案后需重新构建并重启后端。启动时按 UTF-8 加载并校验文件和占位符；修改标签时要同步调整 `system.txt` 的说明。系统提示词和生成后的当前消息都会按实际文本重新估算 token。
 
@@ -86,7 +92,7 @@ AiService 会先估算固定系统提示词的 token，并在以下阶段为它�
 
 `callModel` 负责同步调用 `chatModel.call(prompt)`：
 
-- 模型调用抛出运行时异常时，记录上游异常类型、HTTP 状态（若有）及消息长度，并转成 `AI_UNAVAILABLE` 业务错误。
+- 模型调用抛出运行时异常时，记录 `ai_model_failure`，并转成 `AI_UNAVAILABLE` 业务错误。标题调用失败也记录该日志，但不影响正文回复。
 - 响应对象、生成结果、输出对象或输出文本缺失，或文本为空白时，记录无效响应并返回可重试的业务错误。
 - 成功时记录 token 用量，并通过 `AiResponse.from` 转成业务 DTO。
 
@@ -121,8 +127,17 @@ Service 排除空白内容后取最近 `maxRounds` 轮，再恢复为提问升�
 
 ## 已有 MySQL 数据库升级
 
-已有环境可在发布前备份并执行 [迁移 SQL](migrations/001-message-reply-to.sql)。
-先用 `SHOW CREATE TABLE message` 检查当前表结构，跳过已存在的列或约束。
+已有环境发布前先备份，用 `SHOW CREATE TABLE message` 检查当前表结构；仅在手工维护 schema 时，按顺序执行以下缺失项。SQL 不是幂等脚本，遇到已存在的列或约束应跳过，不需要重跑。
+
+```sql
+ALTER TABLE message ADD COLUMN reply_to BIGINT NULL;
+
+ALTER TABLE message ADD CONSTRAINT uk_message_reply_to UNIQUE (reply_to);
+
+ALTER TABLE message ADD CONSTRAINT fk_message_reply_to
+    FOREIGN KEY (reply_to) REFERENCES message (id);
+```
+
 迁移不推断或回填旧问答；只在来源可确认时另行回填对应 ID。
 新环境可由现有 JPA 建表配置创建带约束的表。
 
@@ -164,18 +179,34 @@ Service 排除空白内容后取最近 `maxRounds` 轮，再恢复为提问升�
 - `candidateHistoryMessages` 和 `selectedHistoryMessages` 分别是裁剪前、实际发送的历史消息数；`retrievedChunks` 和 `includedChunks` 分别是命中、实际拼入的片段数。
 - `status` 为 `success`、`invalid_response` 或 `upstream_error`。无有效回复但上游返回了用量时仍会记录。此日志不包含 embedding 开销。
 
+## 模型故障日志
+
+后端搜索 `ai_model_failure`（`WARN`）。`operation=chat` 是正文（包括无历史调试请求），`operation=title` 是自动标题；正式聊天带 `conversationId`，调试请求记为 `null`。例如上游返回 503：
+
+```text
+ai_model_failure operation=chat conversationId=75 model=gemini-4-hydrogen errorType=upstream_5xx httpStatus=503 durationMs=812 exceptionType=com.openai.errors.InternalServerException rootCauseType=com.openai.errors.InternalServerException reason=null finishReason=null completionTokens=null
+```
+
+- `httpStatus` 是 OpenAI SDK 或 Spring HTTP 异常携带的上游状态码。没有收到状态码时为 `null`，不代表上游返回成功，也不是前端收到的统一 502。
+- `errorType` 区分限流（`rate_limited`）、上游 HTTP 错误（`upstream_4xx`、`upstream_5xx` 或 `upstream_http_error`）、超时（`timeout`）、网络错误（`network_error`）、无效响应（`invalid_response`）和其他异常（`unexpected_error`）。例如 `reason=blank_text` 表示响应存在但输出为空白。
+- `finishReason` 和 `completionTokens` 分别是模型响应中的结束原因和输出 token 数，未提供时为 `null`。标题报 `blank_text` 且 `finishReason=LENGTH` 时，可结合输出 token 数判断是否触及生成上限。
+- 日志只记录诊断字段，不打印提示词、凭证、上游响应正文或原始异常消息；前端提示保持不变。
+
 ## 当前边界
 
-- 不改变 `/api/chat/send` 和 `/api/messages/history` 的响应结构或前端展示顺序。
+- 不改变 `/api/chat/send` 和 `/api/messages/history` 的消息字段或前端展示顺序；发送响应通过 `conversationTitlePending` 告知标题是否已入队。
 - 共享同一数据库的后端实例会互斥处理同一会话，但不提供客户端请求幂等。占用没有过期时间；若进程在释放前崩溃，确认原请求已停止后需要手动将该会话的 `busy` 重置为 `false`。
 - `userId` 暂由调用方传入，会话归属检查不等于登录认证。
 
 ## 验证
 
-在 `backend/MyHelper` 下运行本地测试，排除会调用真实模型的 `ApiCacheTest`：
+在 `backend/MyHelper` 下运行本地测试，排除会调用真实模型的 `ApiCacheTest`。下面的 Qdrant 值仅供配置绑定，测试使用模拟客户端和 H2，不需要真实 MySQL、Qdrant 或 AI 密钥：
 
 ```bash
-sh ./mvnw '-Dtest=*,!ApiCacheTest' test
+./mvnw '-Dtest=*,!ApiCacheTest' \
+  -DVECTORSTORE_HOST=localhost \
+  -DVECTORSTORE_PORT=6334 \
+  -DVECTORSTORE_COLLECTION_NAME=test-knowledge test
 ```
 
-其中 `ChatPromptsTest` 和 `ChatContextServiceTest` 覆盖模板插值、送给模型的消息顺序、参考资料格式和检索降级。
+其中 `ChatPromptsTest` 和 `ChatContextServiceTest` 覆盖模板插值、送给模型的消息顺序、参考资料格式和检索降级；`MyHelperApplicationTests` 验证路由注册、并发占用、模型故障释放和后台标题。真实环境还可在专用会话运行 [test-send-guard.sh](../scripts/test-send-guard.sh)；它会调用真实模型并保存测试消息，先查看 `bash scripts/test-send-guard.sh --help`。

@@ -1,57 +1,28 @@
-# 语言
-后端Java, SpringAI
-前端vue
-数据库mysql
-# 功能模块及接口设计
-## 用户管理
-- 创建用户 /api/user/register
-- 用户登录 /api/user/login
-## 会话记录
-- 创建会话 /api/conversation/new
-- 获取用户会话列表 /api/conversation/my
-- 删除会话 /api/conversation/delete
-## 消息管理
-角色：{user:用户,assistant:AI}
-- 消息发送 /api/message/send
-- 接收回答 /api/message/receive
-- 消息存储 
-- 历史消息查询 /api/message/history
-1会话 - n消息
-1条消息对应1条AI回复，回复完成才能发送下一条消息
-保存消息处理状态
-## AI服务模块
-- 提示词管理
-- 接收用户消息
-- 根据历史消息记录，构建模型请求上下文
-- 大模型调用
-- 接收大模型返回结果
-//- AI长期记忆
-# 架构分层
-Controller
-Service
-Repository（与数据库交互，使用Spring Data JPA）
-Entity（数据库实体）
-# 数据存储
-使用MySQL存储所有数据，AI的短期记忆可直接由会话的历史消息整理
+# MyHelper 个人助手技术方案
 
+本文先记录当前实现，再列出后续方向。实际启动与目录见 [README](README.md)，接口路径、参数和状态见 [API 文档](backend/MyHelper/docs/api.md)。
 
-## 数据库结构
+## 当前架构
 
-# 执行流程
-用户->创建会话->发送消息->调用模型
+- 前端使用 Vue 3、Vue Router 和 Vite。`/login` 只通过会话列表接口确认用户 ID 存在，并把 ID 存在本机浏览器；这不是密码登录，也不生成服务端会话或 Token。
+- 后端使用 Java 21、Spring Boot、Spring Data JPA 和 Spring AI。仍是单个 Maven 工程：聊天按功能放在 `com.inshot.hx.myhelper.chat`，包内区分 API、业务、持久化和配置；用户、知识库仍按 Controller、Service、Repository 等技术层组织，`common` 保存共用响应和异常处理。
+- MySQL 保存用户、会话、消息及可重建的历史问答向量缓存。可选文档知识库由 Qdrant 保存公共、个人 Markdown 切片和索引。MySQL 文档知识库实现保留，但没有接到任何生效的知识库 API 或聊天检索。
 
-# 接口设计
-## 用户管理
-- 创建用户 /api/user/register
-- 用户登录 /api/user/login
-## 会话记录
-- 创建会话 /api/conversation/new
-- 获取用户会话列表 /api/conversation/my
-- 删除会话 /api/conversation/delete
-## 消息管理
-角色：{user:用户,assistant:AI}
-- 消息发送 /api/message/send
-- 接收回答 /api/message/receive
-- 历史消息查询 /api/message/history
-## AI服务模块
-- 大模型调用 /api/ai/chat
+## 当前业务流程
+
+1. 通过注册接口创建用户，取得服务端生成的用户 ID。前端使用已有 ID 进入聊天，加载会话列表和历史。
+2. 新会话首次发送前先创建会话。发送时后端校验会话归属，通过数据库 `busy` 标志阻止同一会话并发生成。
+3. 保存问题后，按 `reply_to` 读取以前完成的问答。近期问答作为聊天消息；可选旧轮次语义命中和 Qdrant 资料作为参考文本，按输入预算筛选后调用模型。
+4. 模型调用期间不持有业务数据库事务。成功后另开短事务保存回复并关联原问题，同步返回两条消息。模型失败时保留已入库的问题，正常结束或抛异常时均释放会话占用。
+5. 仍是默认标题的会话，在第一次完整问答后尝试安排后台标题任务；正文不等待，前端从会话列表刷新标题。
+
+实现细节见[模型上下文](backend/MyHelper/docs/model-message-history.md)和[当前数据库](backend/MyHelper/docs/database.md)。
+
+## 后续方向（未实现）
+
+- 真正的登录鉴权：后端校验密码并签发会话凭据；会话、消息和个人知识库从可信身份获取用户 ID。用户 ID 作为参数和前端路由守卫都不能替代鉴权。
+- 会话删除和其他生命周期接口。目前保留 `deleted` 字段与部分读取检查，不提供删除接口。
+- 按需引入 SSE 或独立生成任务、请求幂等和占用过期恢复。当前只有同步 JSON 回复，后台标题也不是持久化任务。
+- 独立长期记忆或模型调用审计表是可选方案，不属于现有历史问答检索。
+
+[数据库早期设计稿](backend/MyHelper/docs/design/database-proposal.md)保留了原有 SSE、生成任务和扩展存储方案，仅供后续设计参考。

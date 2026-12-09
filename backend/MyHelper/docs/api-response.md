@@ -1,5 +1,7 @@
 # API 统一返回格式
 
+实际路由和字段见 [MyHelper API](api.md)。当前业务接口均为同步 HTTP JSON，不提供 SSE。
+
 普通 JSON 接口统一返回以下三个字段，`data` 即使为空也保留：
 
 ```json
@@ -24,7 +26,7 @@ import com.inshot.hx.myhelper.common.exception.BusinessException;
 // 查询成功（T 替换为实际 DTO 类型）
 return ApiResponse.success(dto);
 
-// 删除等无数据操作，默认 HTTP 200，仍有 JSON 响应体
+// 无数据操作可以保持 HTTP 200 和 JSON 响应体
 return ApiResponse.success();
 
 // 业务失败：由全局处理器设置 HTTP 404 并生成统一响应
@@ -41,7 +43,7 @@ Controller 必须显式返回 `ApiResponse<T>`（也可使用 `ResponseEntity<Ap
 | 业务码 | HTTP 状态码 | 含义 |
 | --- | --- | --- |
 | 0 | 200（或显式设置的其他 2xx） | 成功 |
-| 40000 | 400 | 参数缺失、类型错误、校验失败、JSON 不合法 |
+| 40000 | 400 | 参数缺失、类型错误、校验失败、JSON 不合法或显式参数校验 |
 | 40001 | 400 | 普通业务失败 |
 | 40100 | 401 | 未登录 |
 | 40300 | 403 | 无权访问 |
@@ -57,10 +59,10 @@ Controller 必须显式返回 `ApiResponse<T>`（也可使用 `ResponseEntity<Ap
 
 ## 测试
 
-在 JDK 21+ 环境下，从 `backend/MyHelper` 目录执行：
+在 JDK 21 环境下，从 `backend/MyHelper` 目录执行以下相关测试：
 
 ```sh
-sh mvnw -Dtest=ApiResponseTest,GlobalExceptionHandlerTest test
+./mvnw -Dtest=MyHelperApplicationTests,KnowledgeControllerTest test
 ```
 
-以上测试不加载完整应用，不需要数据库或 AI 服务配置。参数校验异常已接入全局处理器；若使用 `@Valid` 和 Bean Validation 注解，需另外添加 `spring-boot-starter-validation` 依赖。
+`MyHelperApplicationTests` 会加载完整 Spring 应用，使用 H2 和模拟模型，覆盖路由注册及发送行为；`KnowledgeControllerTest` 使用 MockMvc 验证知识库文档列表及缺少参数时的状态。当前字段规则主要由服务代码显式校验；全局处理器也支持 Spring MVC 抛出的 `MethodArgumentNotValidException`。完整离线测试命令见[后端验证](model-message-history.md#验证)。

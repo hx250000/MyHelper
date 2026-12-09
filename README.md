@@ -1,71 +1,73 @@
 # MyHelper 个人助手
 
-依据 [个人助手 agent 技术方案](./个人助手agent技术方案.md) 搭建的前后端分离项目目录。
+MyHelper 是一个基于 Vue 与 Spring Boot / Spring AI 的同步聊天应用。MySQL 保存用户、会话和消息；启用 embedding 后可以检索旧问答，启用 Qdrant 知识库后可以检索公共和个人 Markdown 资料。
 
-- 后端：Java、Spring AI、Spring Data JPA。
-- 前端：Vue。
-- 数据库：MySQL。
+当前支持后端注册、按用户 ID 进入聊天、会话与历史消息查看、同步发送、首轮回复后的后台标题生成，以及可选知识库。**没有密码登录、Token、会话删除接口、SSE 或离线演示模式**。用户 ID 不是认证凭据，当前应用仅适合本地开发或可信联调环境。
 
-前端已提供简易交互工作台：会话管理、历史消息、同步 AI 聊天、用户注册与用户 ID 联调，以及无需后端的本地演示。运行 `cd frontend/MyHelper && npm install && npm run dev` 即可预览，完整说明见 [前端使用说明](frontend/MyHelper/README.md)。聊天入口使用当前 Controller 的 `POST /api/chat/send`；下方旧阶段说明中的消息路径与“前端保持原状”已不再适用于当前前端。后端尚无登录鉴权与删除会话接口。
+## 本地启动
 
-已实现后端单轮大模型接口 `POST /api/ai/chat`：接收一条消息 → Spring AI 调用 Gemini → 返回文本，该调试接口不保存消息。
+后端需要 JDK 21、已创建的 MySQL 数据库，以及 OpenAI 兼容的聊天模型配置。先进入后端目录，首次设置时复制配置样例：
 
-启用知识库（`KNOWLEDGE_ENABLED=true`）后，正式聊天会检索 Qdrant 的公共和个人 Markdown 知识库，并将相关片段按预算加入[模型上下文](backend/MyHelper/docs/model-message-history.md)。当前后端没有登录鉴权，不应对外开放个人知识库。
-
-同时设置 `KNOWLEDGE_UPLOAD_ENABLED=true` 后，可用 `GET /api/knowledge/public/documents` 查看公共文档，或用 `GET /api/knowledge/my/documents?userId=...` 查看指定用户的个人文档。两个接口的 `data` 都是按文件名排序的数组，每项仅包含 `filename`、`chunkCount`、`ownerId`（公共库为 `public`，个人库为对应的用户 ID）；没有文档时返回 `[]`。
-
-已实现同步发送接口 `POST /api/messages/send`：保存用户消息 → 事务外调用现有 `AiService` → 保存 AI 回复并返回本轮两条消息。当前仅实现基本单轮、非流式对话，不向模型发送历史上下文，前端保持原状。调用示例与失败行为见 [单轮对话说明](backend/MyHelper/docs/single-turn-chat.md)。
-
-已实现后端用户注册接口 `POST /api/users/register`：按用户表保存唯一用户名、BCrypt 密码哈希和服务端生成的 16 位用户 ID；暂不实现登录或前端页面。请求示例、校验规则和测试见 [用户注册说明](backend/MyHelper/docs/user-registration.md)。应用当前启动需要配置 MySQL 数据源。
-
-启动、密钥配置和接口示例见 [大模型交互说明](backend/MyHelper/docs/ai-chat.md)。实际后端工程位于 `backend/MyHelper`，前端工程位于 `frontend/MyHelper`；下方目录与模块约定保留为后续功能规划。
-
-## 目录结构
-
-```text
-MyHelper/
-├── backend/                          # Java 后端
-│   └── src/
-│       ├── main/
-│       │   ├── java/com/myhelper/     # 后端基础包（暂定）
-│       │   │   ├── config/           # Spring、AI、数据库等配置
-│       │   │   ├── controller/       # 用户、会话、消息 HTTP 接口
-│       │   │   ├── dto/              # 请求与响应数据对象
-│       │   │   ├── entity/           # 用户、会话、消息 JPA 实体
-│       │   │   ├── repository/       # Spring Data JPA 数据访问
-│       │   │   └── service/          # 用户、会话、消息业务逻辑
-│       │   │       └── ai/           # 历史上下文构建、模型调用与回复处理
-│       │   └── resources/
-│       │       └── prompts/          # 提示词模板
-│       └── test/
-│           ├── java/com/myhelper/    # 后端测试
-│           └── resources/            # 测试配置和数据
-├── frontend/                         # Vue 前端
-│   ├── public/                       # 无需构建处理的静态资源
-│   ├── src/
-│   │   ├── api/                      # 用户、会话、消息接口请求
-│   │   ├── assets/                   # 图片、图标等资源
-│   │   ├── components/               # 公共组件
-│   │   ├── layouts/                  # 页面布局
-│   │   ├── router/                   # 路由
-│   │   ├── stores/                   # 用户、会话和消息处理状态
-│   │   ├── styles/                   # 全局样式
-│   │   └── views/
-│   │       ├── user/                 # 用户管理页面
-│   │       └── chat/                 # 会话列表、聊天及消息历史页面
-│   └── tests/                        # 前端测试
-├── .gitignore
-├── README.md
-└── 个人助手agent技术方案.md
+```sh
+cd backend/MyHelper
+test -e .env || cp .env.example .env
 ```
 
-## 模块约定
+在 `.env` 中填写 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD`、`AI_BASE_URL`、`AI_API_KEY` 和 `AI_MODEL`。建议在 `DB_URL` 中填写完整 JDBC 地址和库名。聊天模型按配置选择，不绑定 Gemini；基础地址填写提供商的 API 根路径，不追加 `/chat/completions`。不要提交 `.env` 或真实凭据。
 
-| 模块 | 后端归属 | 前端归属 |
-| --- | --- | --- |
-| 用户管理 | `controller`、`service`、`repository`、`entity` | `views/user`、`api`、`stores` |
-| 会话管理 | 上述分层，负责创建、列表、查询和删除会话 | `views/chat`、`api`、`stores` |
-| 消息管理 | 上述分层，负责发送、回复、存储、历史查询和处理状态 | `views/chat`、`components`、`api`、`stores` |
-| AI 服务 | `service/ai`、`config`、`resources/prompts` | 通过消息接口交互 |
+只跑基本聊天时，把样例里的 `KNOWLEDGE_ENABLED`、`KNOWLEDGE_UPLOAD_ENABLED`、`KNOWLEDGE_DEBUG_ENABLED` 设为 `false`，并把 `AI_EMBEDDING_PROVIDER` 设为 `none`；无需 Qdrant 或 embedding 密钥。配置好后，在同一目录执行：
 
-后续实现遵循技术方案：一个会话包含多条消息，消息角色为 `user` 或 `assistant`；用户消息与 AI 回复建立对应关系，保存消息处理状态，回复完成后才能发送下一条消息。MySQL 保存业务数据，AI 短期记忆从会话历史消息构建，暂不引入长期记忆模块。
+```sh
+./mvnw spring-boot:run
+```
+
+后端默认监听 `http://localhost:8080`。先用[注册接口](backend/MyHelper/docs/api.md#用户注册)取得用户 ID。然后从仓库根目录另开终端：
+
+```sh
+cd frontend/MyHelper
+npm install
+npm run dev
+```
+
+Node.js 版本要求为 `^22.18.0 || >=24.12.0`。打开 Vite 显示的本地地址，输入注册的 ID 即可进入聊天。Vite 会将 `/api` 代理到 `http://localhost:8080`。
+
+## 当前目录
+
+以仓库根目录为基准：
+
+```text
+backend/MyHelper/
+├── pom.xml
+├── src/main/java/com/inshot/hx/myhelper/
+│   ├── MyHelperApplication.java
+│   ├── chat/                   # 聊天、AI、会话、消息、短期上下文
+│   │   ├── api/                # HTTP 入口；请求和响应放在 api/dto/
+│   │   ├── service/            # 发送、上下文、模型调用和后台标题
+│   │   ├── persistence/        # JPA 实体、转换器和 Repository
+│   │   └── config/             # 聊天模型定制与标题执行器
+│   ├── common/                 # 统一响应和异常处理
+│   └── controller/、service/、dto/、entity/、repository/、config/、tools/
+│                               # 用户、知识库、公共实体基类等，仍按层组织
+├── src/main/resources/         # application.yml、prompts/chat/
+├── src/test/java/              # Spring 集成测试和 Mockito 单元测试
+├── docs/
+└── scripts/
+frontend/MyHelper/
+├── public/
+├── src/views/                  # ChatView.vue、LoginView.vue 等页面
+├── src/router/
+├── src/chatApi.js
+├── src/userSession.js
+└── vite.config.js
+```
+
+后端是一个 Maven 工程：聊天已经按功能归包，用户和知识库暂时沿用原分层包，当前没有单独的 `user/` 或 `knowledge/` 模块。
+
+## 文档
+
+- [API 路由、注册示例和知识库配置](backend/MyHelper/docs/api.md)
+- [统一响应、状态码和异常处理](backend/MyHelper/docs/api-response.md)
+- [消息发送、模型上下文和离线测试](backend/MyHelper/docs/model-message-history.md)
+- [当前数据库结构与升级](backend/MyHelper/docs/database.md)
+- [前端使用说明](frontend/MyHelper/README.md)
+- [技术方案与后续规划](个人助手agent技术方案.md)

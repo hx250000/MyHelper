@@ -1,0 +1,377 @@
+package com.inshot.hx.myhelper.chat.service;
+
+import com.inshot.hx.myhelper.chat.api.dto.AiResponse;
+import com.inshot.hx.myhelper.chat.api.dto.KnowledgeReference;
+import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
+import com.inshot.hx.myhelper.chat.service.ChatContextBudget.HistorySelection;
+import com.inshot.hx.myhelper.common.api.ResultCode;
+import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
+import com.openai.errors.OpenAIInvalidDataException;
+import com.openai.errors.OpenAIIoException;
+import com.openai.errors.OpenAIServiceException;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.document.Document;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClientResponseException;
+
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
+import java.util.regex.Pattern;
+
+@Slf4j
+@Service
+public class AiService {
+
+    private static final int MAX_KNOWLEDGE_TOKENS = 1024;
+    private static final int MAX_HISTORY_REFERENCE_TOKENS = 512;
+    private static final int MAX_TITLE_LENGTH = 40;
+    private static final int MAX_TITLE_INPUT_LENGTH = 1024;
+    private static final int MAX_TITLE_OUTPUT_TOKENS = 256;
+    private static final Pattern SECTION_HEADING = Pattern.compile("^ {0,3}##[ \\t]+(\\S.*)$");
+    private final ChatModel chatModel;
+    private final ChatContextBudget contextBudget;
+    private final ChatPrompts chatPrompts;
+    private final int systemPromptTokens;
+
+    AiService(ChatModel chatModel, ChatContextBudget contextBudget, ChatPrompts chatPrompts) {
+        this.chatModel = chatModel;
+        this.contextBudget = contextBudget;
+        this.chatPrompts = chatPrompts;
+        this.systemPromptTokens = contextBudget.estimateMessage(chatPrompts.system());
+    }
+
+    public AiResponse chatWithoutHistory(String message) {
+        return chat(List.of(), message);
+    }
+
+    /** 标题是独立的轻量请求，不混入历史轮次或检索资料。 */
+    String generateConversationTitle(Long conversationId, String question, String answer) {
+        String system = chatPrompts.titleSystem();
+        String turn = chatPrompts.titleTurn(limitCodePoints(question, MAX_TITLE_INPUT_LENGTH),
+                limitCodePoints(answer, MAX_TITLE_INPUT_LENGTH));
+        if (contextBudget.remainAfter(contextBudget.estimateMessage(system)) < contextBudget.estimateMessage(turn)) {
+            return null;
+        }
+        // 保留模型实现所需的选项类型，以及已配置的模型和连接参数。
+        var titleOptions = chatModel.getOptions().mutate().maxTokens(MAX_TITLE_OUTPUT_TOKENS).build();
+        var prompt = new Prompt(List.of(new SystemMessage(system), new UserMessage(turn)), titleOptions);
+        long startedAt = System.nanoTime();
+        ChatResponse response;
+        try {
+            response = invokeModel("title", conversationId, prompt, startedAt);
+        } catch (RuntimeException exception) {
+            // invokeModel 已记录上游错误；标题不可用不影响正文。
+            return null;
+        }
+        String invalidReason = invalidResponseReason(response);
+        if (invalidReason != null) {
+            logModelFailure("title", conversationId, prompt, startedAt, null, invalidReason, response);
+            return null;
+        }
+
+        String title = response.getResult().getOutput().getText().lines()
+                .map(String::strip).filter(line -> !line.isEmpty()).findFirst().orElse("")
+                .replaceFirst("^(?:#{1,6}\\s+)?(?:标题[:：]\\s*)?", "")
+                .replaceAll("^[\\s\"'“‘「『`*]+|[\\s\"'”’」』`*]+$", "");
+        return title.isBlank() ? null : limitCodePoints(title, MAX_TITLE_LENGTH).stripTrailing();
+    }
+
+    private static String limitCodePoints(String text, int maxLength) {
+        return text.codePointCount(0, text.length()) <= maxLength ? text
+                : text.substring(0, text.offsetByCodePoints(0, maxLength));
+    }
+
+    public AiResponse chat(List<MessageResponse> history, String message) {
+        return chat(history, message, List.of()).response();
+    }
+
+    /** 发送当前问题、预算内的参考资料和最近的完整问答。 */
+    public ChatResult chat(List<MessageResponse> history, String message, List<Document> knowledge) {
+        return chat(history, message, knowledge, List.of());
+    }
+
+    /** 发送当前问题、预算内的参考资料和最近的完整问答。 */
+    // history为保留的最近几轮对话，historyReferences 是语义检索出的较早对话，knowledge 是知识库检索出的参考资料
+    public ChatResult chat(List<MessageResponse> history, String message, List<Document> knowledge,
+                           List<Document> historyReferences) {
+        return chat(null, history, message, knowledge, historyReferences);
+    }
+
+    ChatResult chat(Long conversationId, List<MessageResponse> history, String message, List<Document> knowledge,
+                    List<Document> historyReferences) {
+        int questionTokens = validateQuestion(message);
+        CurrentMessage current = buildCurrentMessage(message, questionTokens, knowledge, historyReferences);
+        HistorySelection selectedHistory = contextBudget.fitHistory(
+                toModelHistory(history), current.tokens() + systemPromptTokens);
+        List<Message> messages = new ArrayList<>(selectedHistory.messages().size() + 2);
+        messages.add(new SystemMessage(chatPrompts.system()));
+        // 近期完整问答，保留原始 user/assistant 角色并按时间从旧到新排列，仅作上下文。
+        messages.addAll(selectedHistory.messages());
+        messages.add(new UserMessage(current.text()));
+        var estimates = new PromptEstimates(systemPromptTokens, questionTokens,
+                selectedHistory.estimatedTokens() + current.historyTokens(),
+                Math.max(0, current.tokens() - questionTokens - current.historyTokens()),
+                history.size(), selectedHistory.messages().size(), historyReferences.size(),
+                current.includedHistory(), knowledge.size(), current.includedChunks());
+        var response = callModel(conversationId, new Prompt(messages), estimates);
+        return new ChatResult(response, current.references());
+    }
+
+    private AiResponse callModel(Long conversationId, Prompt prompt, PromptEstimates estimates) {
+        long startedAt = System.nanoTime();
+        ChatResponse response;
+        try {
+            response = invokeModel("chat", conversationId, prompt, startedAt);
+        } catch (RuntimeException exception) {
+            logTokenUsage("upstream_error", null, estimates, startedAt);
+            throw new BusinessException(ResultCode.AI_UNAVAILABLE,
+                    "大模型暂不可用");
+        }
+
+        String invalidReason = invalidResponseReason(response);
+        if (invalidReason != null) {
+            logTokenUsage("invalid_response", response, estimates, startedAt);
+            logModelFailure("chat", conversationId, prompt, startedAt, null, invalidReason, response);
+            throw new BusinessException(ResultCode.AI_UNAVAILABLE, "大模型未返回文本，请重试");
+        }
+        // 保留模型、结束原因和用量，统一转成业务 DTO。
+        logTokenUsage("success", response, estimates, startedAt);
+        return AiResponse.from(response);
+    }
+
+    private ChatResponse invokeModel(String operation, Long conversationId, Prompt prompt, long startedAt) {
+        try {
+            return chatModel.call(prompt);
+        } catch (RuntimeException exception) {
+            logModelFailure(operation, conversationId, prompt, startedAt, exception, null, null);
+            throw exception;
+        }
+    }
+
+    private void logModelFailure(String operation, Long conversationId, Prompt prompt, long startedAt,
+                                 RuntimeException exception, String reason, ChatResponse response) {
+        var failure = ModelFailure.from(exception);
+        var options = prompt.getOptions() != null ? prompt.getOptions() : chatModel.getOptions();
+        var generation = response == null ? null : response.getResult();
+        var generationMetadata = generation == null ? null : generation.getMetadata();
+        String finishReason = generationMetadata == null ? null : generationMetadata.getFinishReason();
+        var usage = AiResponse.TokenUsage.from(response == null ? null : response.getMetadata());
+        // 不记录异常消息、堆栈、响应体、选项对象或提示词，避免泄露凭证和用户数据。
+        log.warn("ai_model_failure operation={} conversationId={} model={} errorType={} httpStatus={} "
+                        + "durationMs={} exceptionType={} rootCauseType={} reason={} "
+                        + "finishReason={} completionTokens={}",
+                operation, conversationId, options == null ? null : options.getModel(), failure.errorType(),
+                failure.httpStatus(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt),
+                exception == null ? null : exception.getClass().getName(), failure.rootCauseType(), reason,
+                finishReason == null || finishReason.isBlank() ? null : finishReason,
+                usage == null ? null : usage.completionTokens());
+    }
+
+    private static String invalidResponseReason(ChatResponse response) {
+        if (response == null) return "missing_response";
+        var result = response.getResult();
+        if (result == null) return "missing_generation";
+        if (result.getOutput() == null) return "missing_output";
+        String text = result.getOutput().getText();
+        if (text == null) return "missing_text";
+        return text.isBlank() ? "blank_text" : null;
+    }
+
+    private record ModelFailure(String errorType, Integer httpStatus, String rootCauseType) {
+        private static ModelFailure from(RuntimeException exception) {
+            Integer status = null;
+            Throwable root = null;
+            boolean timeout = false;
+            boolean network = false;
+            boolean invalidResponse = exception == null;
+            // SDK 异常可能被 Spring 或业务层包装；限制遍历深度以防异常原因形成环。
+            Throwable cause = exception;
+            for (int depth = 0; cause != null && cause != root && depth < 16; depth++, cause = cause.getCause()) {
+                root = cause;
+                if (status == null && cause instanceof OpenAIServiceException sdkError) {
+                    status = sdkError.statusCode();
+                } else if (status == null && cause instanceof RestClientResponseException restError) {
+                    status = restError.getStatusCode().value();
+                }
+                // OkHttp 的整次调用超时也可能是 InterruptedIOException("timeout")。
+                timeout |= cause instanceof SocketTimeoutException || cause instanceof HttpTimeoutException
+                        || cause instanceof TimeoutException
+                        || (cause instanceof InterruptedIOException && "timeout".equals(cause.getMessage()));
+                network |= cause instanceof OpenAIIoException || cause instanceof IOException;
+                invalidResponse |= cause instanceof OpenAIInvalidDataException;
+            }
+            String type = status != null ? httpErrorType(status)
+                    : timeout ? "timeout"
+                    : invalidResponse ? "invalid_response"
+                    : network ? "network_error" : "unexpected_error";
+            return new ModelFailure(type, status, root == null ? null : root.getClass().getName());
+        }
+
+        private static String httpErrorType(int status) {
+            if (status == 429) return "rate_limited";
+            if (status >= 500 && status < 600) return "upstream_5xx";
+            if (status >= 400 && status < 500) return "upstream_4xx";
+            return "upstream_http_error";
+        }
+    }
+
+    private List<Message> toModelHistory(List<MessageResponse> history) {
+        List<Message> historyMessages = new ArrayList<>(history.size());
+        for (var item : history) {
+            Message historyMessage = switch (item.role()) {
+                case "user" -> new UserMessage(item.content());
+                case "assistant" -> new AssistantMessage(item.content());
+                default -> {
+                    log.error("构建模型上下文失败：历史消息角色不是 user 或 assistant，messageId={}, conversationId={}, role={}",
+                            item.id(), item.conversationId(), item.role());
+                    throw new IllegalArgumentException("不支持的历史消息角色：" + item.role());
+                }
+            };
+            historyMessages.add(historyMessage);
+        }
+        return historyMessages;
+    }
+
+    private CurrentMessage buildCurrentMessage(String question, int questionTokens, List<Document> knowledge,
+                                               List<Document> historyReferences) {
+        var historySection = fitPromptSection(historyReferences, question, questionTokens, MAX_HISTORY_REFERENCE_TOKENS,
+                Document::getText, text -> chatPrompts.currentQuestion(question, "", text));
+        var knowledgeSection = fitPromptSection(knowledge, historySection.prompt(), historySection.tokens(),
+                MAX_KNOWLEDGE_TOKENS, AiService::formatKnowledgeSnippet,
+                text -> chatPrompts.currentQuestion(question, text, historySection.sectionText()));
+
+        var references = knowledgeSection.included().stream()
+                .map(AiService::toKnowledgeReference)
+                .filter(Objects::nonNull)
+                .toList();
+        return new CurrentMessage(knowledgeSection.prompt(), knowledgeSection.tokens(),
+                historySection.tokens() - questionTokens, historySection.included().size(),
+                knowledgeSection.included().size(), references);
+    }
+
+    /** 用本段加入前的 Prompt 作为固定基线，限制这一整段的累计增量。 */
+    private PromptSection fitPromptSection(List<Document> documents, String basePrompt, int baseTokens,
+                                           int sectionLimit, Function<Document, String> formatSnippet,
+                                           Function<String, String> renderPrompt) {
+        int maxAddedTokens = Math.min(sectionLimit,
+                contextBudget.remainAfter(baseTokens + systemPromptTokens));
+        String sectionText = "";
+        String prompt = basePrompt;
+        int tokens = baseTokens;
+        List<Document> included = new ArrayList<>();
+        for (Document document : documents) {
+            String text = document.getText();
+            if (text == null || text.isBlank()) continue;
+
+            String snippet = formatSnippet.apply(document);
+            String candidateSection = sectionText.isEmpty() ? snippet : sectionText + "\n---\n" + snippet;
+            String candidate = renderPrompt.apply(candidateSection);
+            int candidateTokens = contextBudget.estimateMessage(candidate);
+            if (candidateTokens - baseTokens > maxAddedTokens) continue;
+
+            sectionText = candidateSection;
+            prompt = candidate;
+            tokens = candidateTokens;
+            included.add(document);
+        }
+        return new PromptSection(sectionText, prompt, tokens, included);
+    }
+
+    private static String formatKnowledgeSnippet(Document document) {
+        String source = knowledgeSource(document);
+        return source == null ? document.getText() : "来源：" + source + "\n" + document.getText();
+    }
+
+    private static KnowledgeReference toKnowledgeReference(Document document) {
+        String source = knowledgeSource(document);
+        if (source == null) return null;
+
+        var heading = SECTION_HEADING.matcher(document.getText().lines().findFirst().orElse(""));
+        return new KnowledgeReference(source, heading.matches() ? heading.group(1).stripTrailing() : null);
+    }
+
+    private static String knowledgeSource(Document document) {
+        Object sourceMetadata = document.getMetadata().get(KnowledgeMetadata.SOURCE);
+        return sourceMetadata instanceof String name && !name.isBlank() ? name : null;
+    }
+
+    /** 正式聊天入口在入库前也必须使用相同的校验。 */
+    int validateQuestion(String message) {
+        if (message == null || message.isBlank()) {
+            log.warn("调用大模型前校验失败：消息为 null 或空白");
+            throw new BusinessException(ResultCode.BAD_REQUEST, "消息不能为空");
+        }
+        if (message.length() > 10000) {
+            log.warn("调用大模型前校验失败：消息超过 10000 个字符，messageLength={}", message.length());
+            throw new BusinessException(ResultCode.BAD_REQUEST, "消息不能超过 10000 个字符");
+        }
+        int questionTokens = contextBudget.requireQuestionFits(message);
+        if (contextBudget.remainAfter(questionTokens) < systemPromptTokens) {
+            log.warn("调用大模型前校验失败：问题与系统提示词合计超过输入预算，messageLength={}",
+                    message.length());
+            throw new BusinessException(ResultCode.BAD_REQUEST, "本次问题超出模型输入预算，请缩短后重试");
+        }
+        return questionTokens;
+    }
+
+    private void logTokenUsage(String status, ChatResponse response, PromptEstimates estimates, long startedAt) {
+        if (!log.isInfoEnabled()) return;
+
+        var metadata = response == null ? null : response.getMetadata();
+        var usage = AiResponse.TokenUsage.from(metadata);
+        if (usage != null) {
+            contextBudget.observePromptUsage(estimates.estimatedInputTokens(), usage.promptTokens());
+        }
+
+        log.info("chat_token_usage status={} model={} durationMs={} promptTokens={} completionTokens={} totalTokens={} "
+                        + "estimatedInputTokens={} estimatedSystemTokens={} estimatedQuestionTokens={} "
+                        + "estimatedHistoryTokens={} estimatedKnowledgeTokens={} "
+                        + "candidateHistoryMessages={} selectedHistoryMessages={} retrievedHistoryTurns={} includedHistoryTurns={} "
+                        + "retrievedChunks={} includedChunks={}",
+                status, metadata == null || metadata.getModel() == null || metadata.getModel().isBlank()
+                        ? null : metadata.getModel(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt),
+                usage == null ? null : usage.promptTokens(), usage == null ? null : usage.completionTokens(),
+                usage == null ? null : usage.totalTokens(),
+                estimates.estimatedInputTokens(),
+                estimates.systemTokens(), estimates.questionTokens(),
+                estimates.historyTokens(), estimates.knowledgeTokens(),
+                estimates.candidateHistoryMessages(), estimates.selectedHistoryMessages(),
+                estimates.retrievedHistoryTurns(), estimates.includedHistoryTurns(),
+                estimates.retrievedChunks(), estimates.includedChunks());
+    }
+
+    public record ChatResult(AiResponse response, List<KnowledgeReference> references) {
+    }
+
+    private record PromptSection(String sectionText, String prompt, int tokens, List<Document> included) {
+    }
+
+    private record CurrentMessage(String text, int tokens, int historyTokens, int includedHistory,
+                                  int includedChunks, List<KnowledgeReference> references) {
+    }
+
+    private record PromptEstimates(int systemTokens, int questionTokens, int historyTokens, int knowledgeTokens,
+                                   int candidateHistoryMessages, int selectedHistoryMessages,
+                                   int retrievedHistoryTurns, int includedHistoryTurns,
+                                   int retrievedChunks, int includedChunks) {
+        private int estimatedInputTokens() {
+            return systemTokens + questionTokens + historyTokens + knowledgeTokens;
+        }
+    }
+}

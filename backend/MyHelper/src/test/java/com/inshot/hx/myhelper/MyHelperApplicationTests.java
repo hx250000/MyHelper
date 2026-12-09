@@ -1,28 +1,35 @@
 package com.inshot.hx.myhelper;
 
+import com.inshot.hx.myhelper.chat.api.dto.SendMessageRequest;
+import com.inshot.hx.myhelper.chat.persistence.Conversation;
+import com.inshot.hx.myhelper.chat.persistence.ConversationRepository;
+import com.inshot.hx.myhelper.chat.service.ChatService;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
-import com.inshot.hx.myhelper.dto.request.SendMessageRequest;
-import com.inshot.hx.myhelper.entity.Conversation;
 import com.inshot.hx.myhelper.entity.User;
-import com.inshot.hx.myhelper.repository.ConversationRepository;
 import com.inshot.hx.myhelper.repository.UserRepository;
-import com.inshot.hx.myhelper.service.ChatService;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
 import io.qdrant.client.QdrantClient;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -31,10 +38,14 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
@@ -51,6 +62,9 @@ import static org.mockito.Mockito.when;
 })
 class MyHelperApplicationTests {
 
+    private static final OpenAiChatOptions MODEL_OPTIONS = OpenAiChatOptions.builder()
+            .baseUrl("http://localhost:9999/v1/").model("test-model").maxTokens(512).build();
+
     @Autowired
     private ApplicationContext context;
 
@@ -63,8 +77,23 @@ class MyHelperApplicationTests {
     @Autowired
     private UserRepository users;
 
+    @Autowired
+    @Qualifier("conversationTitleExecutor")
+    private ThreadPoolTaskExecutor titleExecutor;
+
     @MockitoBean
     private ChatModel model;
+
+    @BeforeEach
+    void configureModelOptions() {
+        when(model.getOptions()).thenReturn(MODEL_OPTIONS);
+    }
+
+    @AfterEach
+    void awaitTitleJobs() throws Exception {
+        // 专用执行器只有一个线程，屏障结束时此前入队的任务都已处理完。
+        titleExecutor.submit(() -> {}).get(10, TimeUnit.SECONDS);
+    }
 
     @Test
     void loadsChatWithKnowledgeDisabledAndWithoutEmbeddingBeans() {
@@ -73,6 +102,20 @@ class MyHelperApplicationTests {
         assertTrue(context.getBeansOfType(VectorStore.class).isEmpty());
         assertTrue(context.getBeansOfType(QdrantClient.class).isEmpty());
         assertTrue(context.getBeansOfType(EmbeddingModel.class).isEmpty());
+    }
+
+    @Test
+    void retainsChatHttpRoutes() {
+        var mappings = context.getBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class);
+        var registered = mappings.getHandlerMethods().keySet().stream()
+                .flatMap(mapping -> mapping.getMethodsCondition().getMethods().stream()
+                        .flatMap(method -> mapping.getPatternValues().stream().map(path -> method.name() + " " + path)))
+                .toList();
+
+        for (String route : List.of("POST /api/chat/send", "POST /api/conversation/new",
+                "GET /api/conversation/my", "GET /api/messages/history", "POST /api/ai/chat/nomemory")) {
+            assertTrue(registered.contains(route), () -> "缺少聊天接口：" + route);
+        }
     }
 
     @Test
@@ -105,17 +148,131 @@ class MyHelperApplicationTests {
     }
 
     @Test
-    void modelFailureReleasesDatabaseBusyFlagSoNextSendCanProceed() {
+    void modelFailureReleasesDatabaseBusyFlagSoNextSendCanProceed() throws Exception {
         var request = newChatRequest("busy-failure");
         when(model.call(any(Prompt.class))).thenThrow(new IllegalStateException("model unavailable"))
-                .thenReturn(modelReply());
+                .thenReturn(modelReply(), modelReply("重试后的会话标题"));
 
         var failure = assertThrows(BusinessException.class, () -> chatService.sendMessage(request));
         assertEquals(ResultCode.AI_UNAVAILABLE, failure.getResultCode());
         assertFalse(isBusy(request));
 
-        assertNotNull(chatService.sendMessage(request));
+        assertTrue(chatService.sendMessage(request).conversationTitlePending());
         assertFalse(isBusy(request));
+        awaitTitleJobs();
+        assertEquals("重试后的会话标题", conversations.findById(request.conversationId()).orElseThrow().getTitle());
+    }
+
+    @Test
+    void firstReplyAndNextSendDoNotWaitForTheBackgroundTitle() throws Exception {
+        var request = newChatRequest("first-title");
+        var titleStarted = new CountDownLatch(1);
+        var finishTitle = new CountDownLatch(1);
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            if (invocation.<Prompt>getArgument(0).getOptions() == null) return modelReply();
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            titleStarted.countDown();
+            assertTrue(finishTitle.await(10, TimeUnit.SECONDS));
+            return modelReply("  标题：“测试会话主题”\n多余说明");
+        });
+
+        try (var sender = Executors.newSingleThreadExecutor()) {
+            try {
+                var first = sender.submit(() -> chatService.sendMessage(request)).get(5, TimeUnit.SECONDS);
+                assertEquals("测试回复", first.assistantMessage().content());
+                assertNull(first.conversationTitle());
+                assertTrue(first.conversationTitlePending());
+                assertTrue(titleStarted.await(5, TimeUnit.SECONDS));
+                assertFalse(isBusy(request));
+                assertEquals(Conversation.DEFAULT_TITLE, conversations.findById(request.conversationId()).orElseThrow().getTitle());
+
+                var nextRequest = new SendMessageRequest(request.userId(), request.conversationId(), "继续讨论");
+                var next = sender.submit(() -> chatService.sendMessage(nextRequest)).get(5, TimeUnit.SECONDS);
+                assertEquals("测试回复", next.assistantMessage().content());
+                assertFalse(next.conversationTitlePending());
+                assertFalse(isBusy(request));
+            } finally {
+                finishTitle.countDown();
+            }
+        }
+
+        awaitTitleJobs();
+        assertEquals("测试会话主题", conversations.findById(request.conversationId()).orElseThrow().getTitle());
+        var prompts = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(3)).call(prompts.capture());
+        var titleRequest = prompts.getAllValues().stream().filter(prompt -> prompt.getOptions() != null)
+                .findFirst().orElseThrow();
+        var titleOptions = assertInstanceOf(OpenAiChatOptions.class, titleRequest.getOptions());
+        assertEquals(MODEL_OPTIONS.getModel(), titleOptions.getModel());
+        assertEquals(MODEL_OPTIONS.getBaseUrl(), titleOptions.getBaseUrl());
+        assertEquals(256, titleOptions.getMaxTokens());
+        assertEquals(512, MODEL_OPTIONS.getMaxTokens());
+        var titlePrompt = titleRequest.getInstructions();
+        assertEquals(2, titlePrompt.size());
+        assertTrue(titlePrompt.getFirst().getText().contains("第一轮问答"));
+        assertTrue(titlePrompt.getLast().getText().contains("用户提问：\n测试问题"));
+        assertTrue(titlePrompt.getLast().getText().contains("助手回复：\n测试回复"));
+    }
+
+    @Test
+    void titleFailureDoesNotFailTheReplyOrGenerateATitleFromLaterTurns() throws Exception {
+        var request = newChatRequest("title-failure");
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            if (invocation.<Prompt>getArgument(0).getOptions() != null) {
+                throw new IllegalStateException("title unavailable");
+            }
+            return modelReply();
+        });
+
+        var first = chatService.sendMessage(request);
+        var next = chatService.sendMessage(request);
+
+        assertEquals("测试回复", first.assistantMessage().content());
+        assertTrue(first.conversationTitlePending());
+        assertFalse(next.conversationTitlePending());
+        assertFalse(isBusy(request));
+        awaitTitleJobs();
+        assertEquals(Conversation.DEFAULT_TITLE, conversations.findById(request.conversationId()).orElseThrow().getTitle());
+        verify(model, times(3)).call(any(Prompt.class));
+    }
+
+    @Test
+    void skipsTitleGenerationForAnAlreadyNamedConversation() {
+        var request = newChatRequest("named-chat");
+        var conversation = conversations.findById(request.conversationId()).orElseThrow();
+        conversation.setTitle("已有标题");
+        conversations.saveAndFlush(conversation);
+        when(model.call(any(Prompt.class))).thenReturn(modelReply());
+
+        assertFalse(chatService.sendMessage(request).conversationTitlePending());
+        assertEquals("已有标题", conversations.findById(request.conversationId()).orElseThrow().getTitle());
+        verify(model).call(any(Prompt.class));
+    }
+
+    @Test
+    void backgroundTitleDoesNotOverwriteARenameDuringModelCall() throws Exception {
+        var request = newChatRequest("rename-title");
+        var titleStarted = new CountDownLatch(1);
+        var finishTitle = new CountDownLatch(1);
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            if (invocation.<Prompt>getArgument(0).getOptions() == null) return modelReply();
+            titleStarted.countDown();
+            assertTrue(finishTitle.await(10, TimeUnit.SECONDS));
+            return modelReply("自动标题");
+        });
+
+        try {
+            assertTrue(chatService.sendMessage(request).conversationTitlePending());
+            assertTrue(titleStarted.await(5, TimeUnit.SECONDS));
+            var conversation = conversations.findById(request.conversationId()).orElseThrow();
+            conversation.setTitle("手动修改的标题");
+            conversations.saveAndFlush(conversation);
+        } finally {
+            finishTitle.countDown();
+        }
+
+        awaitTitleJobs();
+        assertEquals("手动修改的标题", conversations.findById(request.conversationId()).orElseThrow().getTitle());
     }
 
     private SendMessageRequest newChatRequest(String userId) {
@@ -129,6 +286,10 @@ class MyHelperApplicationTests {
     }
 
     private ChatResponse modelReply() {
-        return new ChatResponse(List.of(new Generation(new AssistantMessage("测试回复"))));
+        return modelReply("测试回复");
+    }
+
+    private ChatResponse modelReply(String text) {
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));
     }
 }
