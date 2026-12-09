@@ -145,6 +145,8 @@ Service 排除空白内容后取最近 `maxRounds` 轮，再恢复为提问升�
 模型调用前按估算 token 数裁剪候选历史。`CHAT_MAX_INPUT_TOKENS` 默认为 `8192`，
 由应用和部署者按实际模型调整，需为回复、估算误差及协议开销留出余量。
 本地估算器用的分词规则不一定与上游模型一致，不是模型的精确计数，也不会修改模型输出上限。
+估算初始按 105% 计入余量；若响应提供的 `promptTokens` 高于该次估算，当前应用实例会据此提高后续估算比例，
+并额外保留 2% 余量。校准只上调、不下调，重启后恢复初始比例；未提供实际用量时只使用初始余量。
 
 - 优先保留完整的本次问题和 system prompt。二者合计超限时返回 `400`，正式聊天不会先保存消息；调试入口同样校验。
 - 检索参考按类别分配预算：语义历史参考最多 512 tokens，知识库资料最多 1024 tokens；系统提示词的估算值先从总输入预算中预留。
@@ -157,6 +159,7 @@ Service 排除空白内容后取最近 `maxRounds` 轮，再恢复为提问升�
 每次实际模型调用记录一条，调用前被拦截的请求不算。`chat_token_usage` 记录状态、模型、耗时和计数，不记录问题、历史、参考资料或回复正文。
 
 - `promptTokens`、`completionTokens`、`totalTokens` 是模型响应提供的用量，未提供时记为 `null`。本日志不改变消息表的 `token_count` 口径。
+- `estimatedInputTokens` 是经过余量和运行时校准后的预算估算值；`promptTokens` 是模型报告的实际值，可用于观察估算偏差。
 - `estimatedSystemTokens`、`estimatedQuestionTokens`、`estimatedHistoryTokens`、`estimatedKnowledgeTokens` 相加等于 `estimatedInputTokens`。历史包括实际发送的近期对话和语义历史参考；知识库部分是当前用户消息估算值扣除问题和语义历史参考后的剩余量，包含 prompt 模板、来源标记和分隔符。
 - `candidateHistoryMessages` 和 `selectedHistoryMessages` 分别是裁剪前、实际发送的历史消息数；`retrievedChunks` 和 `includedChunks` 分别是命中、实际拼入的片段数。
 - `status` 为 `success`、`invalid_response` 或 `upstream_error`。无有效回复但上游返回了用量时仍会记录。此日志不包含 embedding 开销。

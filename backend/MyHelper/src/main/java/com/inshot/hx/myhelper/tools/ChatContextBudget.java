@@ -8,14 +8,20 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** 限制单次访问token使用量 */
 @Component
 public class ChatContextBudget {
 
-    //估算每条消息固定开销约为4个token
+    // 估算消息的token数，初始估算值会有一定的头部空间，避免低估。
+    private static final int INITIAL_ESTIMATION_FACTOR_PERCENT = 105;
+    private static final int CALIBRATION_HEADROOM_PERCENT = 2;
     private static final int PER_MESSAGE_OVERHEAD = 4;
     private final int maxInputTokens;
+    // 估算值的百分比，初始为105%，随着模型返回的实际用量校准后续请求。
+    private final AtomicInteger estimationFactorPercent =
+            new AtomicInteger(INITIAL_ESTIMATION_FACTOR_PERCENT);
 
     private final JTokkitTokenCountEstimator estimator = new JTokkitTokenCountEstimator();
 
@@ -59,7 +65,26 @@ public class ChatContextBudget {
     }
 
     public int estimateMessage(String content) {
-        return estimator.estimate(content) + PER_MESSAGE_OVERHEAD;
+        int estimatedTokens = estimator.estimate(content) + PER_MESSAGE_OVERHEAD;
+        return scaleCeiling(estimatedTokens, estimationFactorPercent.get());
+    }
+
+    /** 用模型返回的实际输入用量校准后续请求；校准只提高估算，不降低预算保护。 */
+    public void observePromptUsage(int estimatedTokens, Integer actualTokens) {
+        if (estimatedTokens <= 0 || actualTokens == null || actualTokens <= estimatedTokens) {
+            return;
+        }
+
+        int currentFactor = estimationFactorPercent.get();
+        long requiredFactor = ((long) actualTokens * currentFactor * (100 + CALIBRATION_HEADROOM_PERCENT)
+                + (long) estimatedTokens * 100 - 1) / ((long) estimatedTokens * 100);
+        int calibratedFactor = (int) Math.min(Integer.MAX_VALUE, requiredFactor);
+        estimationFactorPercent.accumulateAndGet(calibratedFactor, Math::max);
+    }
+
+    private static int scaleCeiling(int tokens, int factorPercent) {
+        long scaled = ((long) tokens * factorPercent + 99) / 100;
+        return (int) Math.min(Integer.MAX_VALUE, scaled);
     }
 
     public int remainAfter(int token) {

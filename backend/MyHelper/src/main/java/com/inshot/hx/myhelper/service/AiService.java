@@ -72,7 +72,7 @@ public class AiService {
         // 近期完整问答，保留原始 user/assistant 角色并按时间从旧到新排列，仅作上下文。
         messages.addAll(selectedHistory.messages());
         messages.add(new UserMessage(current.text()));
-        log.info("prompt:>>\n{}",messages);
+        log.info("prompt:>>\n{}",new Prompt(messages));
         var estimates = new PromptEstimates(systemPromptTokens, questionTokens,
                 selectedHistory.estimatedTokens() + current.historyTokens(),
                 Math.max(0, current.tokens() - questionTokens - current.historyTokens()),
@@ -223,6 +223,10 @@ public class AiService {
 
         var metadata = response == null ? null : response.getMetadata();
         var usage = AiResponse.TokenUsage.from(metadata);
+        if (usage != null) {
+            contextBudget.observePromptUsage(estimates.estimatedInputTokens(), usage.promptTokens());
+        }
+
         log.info("chat_token_usage status={} model={} durationMs={} promptTokens={} completionTokens={} totalTokens={} "
                         + "estimatedInputTokens={} estimatedSystemTokens={} estimatedQuestionTokens={} "
                         + "estimatedHistoryTokens={} estimatedKnowledgeTokens={} "
@@ -232,8 +236,7 @@ public class AiService {
                         ? null : metadata.getModel(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt),
                 usage == null ? null : usage.promptTokens(), usage == null ? null : usage.completionTokens(),
                 usage == null ? null : usage.totalTokens(),
-                estimates.systemTokens() + estimates.questionTokens()
-                        + estimates.historyTokens() + estimates.knowledgeTokens(),
+                estimates.estimatedInputTokens(),
                 estimates.systemTokens(), estimates.questionTokens(),
                 estimates.historyTokens(), estimates.knowledgeTokens(),
                 estimates.candidateHistoryMessages(), estimates.selectedHistoryMessages(),
@@ -255,5 +258,8 @@ public class AiService {
                                    int candidateHistoryMessages, int selectedHistoryMessages,
                                    int retrievedHistoryTurns, int includedHistoryTurns,
                                    int retrievedChunks, int includedChunks) {
+        private int estimatedInputTokens() {
+            return systemTokens + questionTokens + historyTokens + knowledgeTokens;
+        }
     }
 }
