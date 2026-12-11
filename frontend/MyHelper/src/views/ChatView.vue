@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, getConversations } from '../chatApi'
+import { getReferenceSources } from '../chatReferences'
 import ChatMarkdown from '../components/ChatMarkdown.vue'
 import { clearSavedUserId, getSavedUserId } from '../userSession'
 
@@ -181,7 +182,11 @@ async function send() {
       conversationId: conversationId.value,
       content,
     })
-    messages.value.push(reply.userMessage, reply.assistantMessage)
+    messages.value.push(reply.userMessage, {
+      ...reply.assistantMessage,
+      referenceSources:
+        reply.assistantMessage.referenceSources ?? getReferenceSources(reply.references),
+    })
     if (reply.conversationTitle) {
       const conversation = conversations.value.find(({ id }) => id === conversationId.value)
       if (conversation) conversation.title = reply.conversationTitle
@@ -312,6 +317,15 @@ onUnmounted(() => {
             <div class="chat-turn-body">
               <p class="chat-turn-name">{{ message.role === 'user' ? '你' : 'MyHelper' }}</p>
               <ChatMarkdown :content="message.content" />
+              <details
+                v-if="message.role === 'assistant' && message.referenceSources?.length"
+                class="chat-references"
+              >
+                <summary>参考文档 · {{ message.referenceSources.length }} 篇</summary>
+                <ul>
+                  <li v-for="source in message.referenceSources" :key="source">{{ source }}</li>
+                </ul>
+              </details>
             </div>
           </div>
           <template v-if="pendingMessage">

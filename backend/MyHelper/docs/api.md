@@ -30,7 +30,11 @@ curl -i http://localhost:8080/api/users/register \
 
 会话对象包含 `id`、`userId`、`title`、`modelName`、`createdAt`、`updatedAt`。创建时只使用 `userId`；请求 DTO 虽有 `title`、`modelName`，当前服务不会应用它们。初始标题为「新对话」，`modelName` 为 `null`，实际聊天模型来自后端配置。会话列表接口未显式排序，前端按 `id` 降序展示。
 
-消息对象包含 `id`、`conversationId`、`role`、`content`、`sequence`、`status`、`modelName`、`tokenCount`、`createdAt`、`updatedAt`。时间字段是服务端 `LocalDateTime`，不包含时区。发送成功时，`references` 只包含实际纳入模型输入且有出处的知识片段，每项为 `{source, sectionTitle}`；无引用时是空数组。兼容字段 `conversationTitle` 当前为 `null`；`conversationTitlePending=true` 表示标题已提交到后台，不保证生成成功。读取新标题使用会话列表。
+消息对象包含 `id`、`conversationId`、`role`、`content`、`sequence`、`status`、`modelName`、`tokenCount`、`createdAt`、`updatedAt`、`referenceSources`。时间字段是服务端 `LocalDateTime`，不包含时区。
+
+发送结果和历史消息均返回 `referenceSources`，如 `["README.md", "guide.md"]`。这是随助手回复保存的文件名列表，只包含实际纳入本轮模型输入的知识库文件，按文件名去重并保留首次出现的顺序；公库和个人库的同名文件也合并。它不包含片段、切片 ID 或链接。用户消息、无来源的回复及功能上线前的旧回复均返回空数组。
+
+发送结果原有的顶层 `references` 保持不变，每项为 `{source, sectionTitle}`；无引用时是空数组。兼容字段 `conversationTitle` 当前为 `null`；`conversationTitlePending=true` 表示标题已提交到后台，不保证生成成功。读取新标题使用会话列表。
 
 ```sh
 # 将以下用户 ID 换为注册响应中的 data.id。

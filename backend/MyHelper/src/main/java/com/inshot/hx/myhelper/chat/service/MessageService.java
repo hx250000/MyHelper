@@ -108,13 +108,13 @@ public class MessageService {
                     userId, conversationId, content.length());
             throw new BusinessException(ResultCode.BAD_REQUEST, "消息不能超过 10000 个字符");
         }
-        return saveCompletedMessage(userId, conversationId, content, MessageRole.USER, null, null, null);
+        return saveCompletedMessage(userId, conversationId, content, MessageRole.USER, null, null, null, List.of());
     }
 
     /** 保存 AI 消息，不调用模型；关联同一会话中已保存的用户消息。 */
     @Transactional
     public MessageResponse saveAssistantMessage(String userId, Long conversationId, Long replyToMessageId, String content,
-                                                String modelName, Integer tokenCount) {
+                                                String modelName, Integer tokenCount, List<String> referenceSources) {
         validateContent(content);
         if (modelName != null && modelName.length() > 100) {
             log.warn("保存 AI 消息失败：模型名称超过 100 个字符，userId={}, conversationId={}, modelNameLength={}",
@@ -127,12 +127,12 @@ public class MessageService {
             throw new BusinessException(ResultCode.BAD_REQUEST, "Token 数量不能为负数");
         }
         return saveCompletedMessage(userId, conversationId, content,
-                MessageRole.ASSISTANT, replyToMessageId, modelName, tokenCount);
+                MessageRole.ASSISTANT, replyToMessageId, modelName, tokenCount, referenceSources);
     }
 
     private MessageResponse saveCompletedMessage(String userId, Long conversationId, String content,
                                                  MessageRole role, Long replyToMessageId, String modelName,
-                                                 Integer tokenCount) {
+                                                 Integer tokenCount, List<String> referenceSources) {
         validateConversationReference(userId, conversationId);
 
         // 必须先锁会话、再查询最大序号，且锁与消息保存处于同一个短事务。
@@ -155,6 +155,7 @@ public class MessageService {
         message.setStatus(MessageStatus.COMPLETED);
         message.setModelName(modelName);
         message.setTokenCount(tokenCount);
+        if (!referenceSources.isEmpty()) message.setReferenceSources(List.copyOf(referenceSources));
         conversation.markMessageActivity();
         return MessageResponse.from(messageRepository.saveAndFlush(message));
     }

@@ -8,12 +8,14 @@
 | --- | --- | --- |
 | `user` | `id VARCHAR(16)`，注册服务生成 | `username VARCHAR(64)` 唯一；`password_hash VARCHAR(255)` 由注册写入 BCrypt 哈希；另含创建、更新时间 |
 | `conversation` | 自增 `id BIGINT`；`user_id` 必须关联 `user.id` | `title VARCHAR(255)`（应用默认「新对话」）、`model_name VARCHAR(100)`、`deleted`、`busy`、创建和更新时间；索引 `(user_id, deleted, updated_at)` |
-| `message` | 自增 `id BIGINT`；`conversation_id` 必须关联会话；可空 `reply_to` 指向问题消息 | `role`、`content LONGTEXT`、`sequence`、`status`、`model_name`、`token_count`、创建和更新时间；`(conversation_id, sequence)`、`reply_to` 各有唯一约束，另有 `(conversation_id, created_at)` 索引 |
+| `message` | 自增 `id BIGINT`；`conversation_id` 必须关联会话；可空 `reply_to` 指向问题消息 | `role`、`content LONGTEXT`、`sequence`、`status`、`model_name`、`token_count`、可空 `reference_sources JSON`、创建和更新时间；`(conversation_id, sequence)`、`reply_to` 各有唯一约束，另有 `(conversation_id, created_at)` 索引 |
 | `history_turn_embedding` | `assistant_message_id` 同时是主键及指向 `message.id` 的外键，外键级联删除 | `input_fingerprint VARCHAR(64)`、`embedding BLOB`；旧问答语义检索时按需写入的可重建缓存 |
 
 用户、会话和消息时间由 `BaseTimeEntity` 的 JPA 生命周期回调维护。消息写入会显式更新会话活动时间；标题由后台在首个完整问答保存后生成，条件更新只写仍未删除且使用默认标题的会话，不靠该 SQL 更新活动时间。
 
 `message.role` 通过转换器以小写保存，当前聊天写入 `user`、`assistant`；`status` 以枚举名称保存，当前发送流程只写入 `COMPLETED` 的问题和回复。收到模型输出后才保存回复，不预建 `PENDING` 回复。助手消息的 `token_count` 记录响应中的输出量（不存在用量对象时写 0）；用户消息不写用量。`reply_to` 的同会话和用户角色约束由服务检查；未配对的旧消息仍可在历史中读取，但不进入模型上下文。
+
+`reference_sources` 随助手回复一并入库，保存生成时的文件名数组。没有来源时列值为空，API 返回空数组；旧消息不回填。历史读取不检查当前知识库索引，因此文档重传或删除不改变已保存的文件名。
 
 ## 会话并发与事务
 
@@ -30,6 +32,7 @@
 
 - 新开发环境可由 Hibernate 按当前映射创建缺失表，`ddl-auto=update` 不是上线迁移流程。
 - 已有环境应先备份并核对实际 schema。`reply_to` 的手工升级示例及旧消息规则见[模型历史的数据库升级说明](model-message-history.md#已有-mysql-数据库升级)，历史缓存表脚本见 [002-history-turn-embedding.sql](migrations/002-history-turn-embedding.sql)。这些 SQL 不是应用自动执行的迁移。
+- 手动维护 schema 时，部署历史参考文档功能前执行 [003-message-reference-sources.sql](migrations/003-message-reference-sources.sql) 添加缺失列。
 - 实体与包位置见[JPA 映射说明](addition/entity-mapping.md)。
 
 `ai_generation`、`ai_model_call`、SSE 持久化、删除流程和长期记忆均未落地。原设计保留在[数据库早期设计方案](design/database-proposal.md)，不要用它作为当前建表基准。

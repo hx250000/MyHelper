@@ -53,4 +53,5 @@ coverage/
 # else
 backend/MyHelper/docs/addition
 /backend/MyHelper/docs/migrations/*
+!/backend/MyHelper/docs/migrations/003-message-reference-sources.sql
 postman/

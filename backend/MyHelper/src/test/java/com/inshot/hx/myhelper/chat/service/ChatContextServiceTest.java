@@ -29,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -44,7 +46,7 @@ class ChatContextServiceTest {
     private static final Document PERSONAL_KNOWLEDGE =
             new Document("## 我的配置\n使用内网 DNS。", Map.of("source", "personal.md"));
     private static final MessageResponse USER_MESSAGE = new MessageResponse(1L, CONVERSATION_ID,
-            "user", QUESTION, 1L, MessageStatus.COMPLETED, null, null, null, null);
+            "user", QUESTION, 1L, MessageStatus.COMPLETED, null, null, null, null, List.of());
 
     private final MessageService messages = mock(MessageService.class);
     private final ConversationHistorySearchService history = mock(ConversationHistorySearchService.class);
@@ -58,13 +60,13 @@ class ChatContextServiceTest {
         when(history.isAvailable()).thenReturn(true);
         var previous = List.of(
                 new MessageResponse(10L, CONVERSATION_ID, "user", "旧问题", 1L, MessageStatus.COMPLETED,
-                        null, null, null, null),
+                        null, null, null, null, List.of()),
                 new MessageResponse(11L, CONVERSATION_ID, "assistant", "旧回答", 2L, MessageStatus.COMPLETED,
-                        null, null, null, null),
+                        null, null, null, null, List.of()),
                 new MessageResponse(12L, CONVERSATION_ID, "user", "最近的问题", 3L, MessageStatus.COMPLETED,
-                        null, null, null, null),
+                        null, null, null, null, List.of()),
                 new MessageResponse(13L, CONVERSATION_ID, "assistant", "最近的回答", 4L, MessageStatus.COMPLETED,
-                        null, null, null, null));
+                        null, null, null, null, List.of()));
         when(messages.getModelHistory(USER_ID, CONVERSATION_ID, 1L, 50L)).thenReturn(previous);
         when(history.search(previous.subList(0, 2), QUESTION)).thenReturn(List.of(new Document("早先讨论过 DNS")));
 
@@ -138,7 +140,7 @@ class ChatContextServiceTest {
         for (int i = 0; i < 32; i++) {
             long id = i + 10L;
             previous.add(new MessageResponse(id, CONVERSATION_ID, i % 2 == 0 ? "user" : "assistant",
-                    "历史消息 " + i, id, MessageStatus.COMPLETED, null, null, null, null));
+                    "历史消息 " + i, id, MessageStatus.COMPLETED, null, null, null, null, List.of()));
         }
         when(messages.getModelHistory(USER_ID, CONVERSATION_ID, 1L, 50L)).thenReturn(previous);
         when(history.search(previous.subList(0, 30), QUESTION)).thenThrow(unavailable);
@@ -151,7 +153,7 @@ class ChatContextServiceTest {
         assertEquals(previous.getLast().content(), prompt.get(30).getText());
         assertEquals(QUESTION, prompt.getLast().getText());
         assertTrue(response.references().isEmpty());
-        verify(messages).saveAssistantMessage(USER_ID, CONVERSATION_ID, USER_MESSAGE.id(), REPLY, null, 0);
+        verify(messages).saveAssistantMessage(USER_ID, CONVERSATION_ID, USER_MESSAGE.id(), REPLY, null, 0, List.of());
     }
 
     @Test
@@ -174,9 +176,9 @@ class ChatContextServiceTest {
 
     private ChatService chat() {
         when(messages.saveUserMessage(USER_ID, CONVERSATION_ID, QUESTION)).thenReturn(USER_MESSAGE);
-        when(messages.saveAssistantMessage(USER_ID, CONVERSATION_ID, 1L, REPLY, null, 0)).thenReturn(
-                new MessageResponse(2L, CONVERSATION_ID, "assistant", REPLY, 2L,
-                        MessageStatus.COMPLETED, null, 0, null, null));
+        when(messages.saveAssistantMessage(eq(USER_ID), eq(CONVERSATION_ID), eq(1L), eq(REPLY), isNull(), eq(0), any()))
+                .thenReturn(new MessageResponse(2L, CONVERSATION_ID, "assistant", REPLY, 2L,
+                        MessageStatus.COMPLETED, null, 0, null, null, List.of()));
         when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(REPLY)))));
         var context = new ChatContextService(messages, Optional.of(knowledge), history);
         return new ChatService(messages, new AiService(model, new ChatContextBudget(8192), new ChatPrompts()), context,

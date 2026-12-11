@@ -21,7 +21,10 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
+import java.util.List;
 import java.util.Objects;
 
 @Slf4j
@@ -69,6 +72,12 @@ public class Message extends BaseTimeEntity {
     @Setter
     @Column(name = "token_count")
     private Integer tokenCount;
+
+    /** 助手回复的参考文件名快照；不依赖当前知识库索引。 */
+    @Setter
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "reference_sources", updatable = false)
+    private List<String> referenceSources;
 
     /** 用户消息和未回填的旧回复不设置此关联；每条用户消息最多对应一条回复。 */
     @Setter

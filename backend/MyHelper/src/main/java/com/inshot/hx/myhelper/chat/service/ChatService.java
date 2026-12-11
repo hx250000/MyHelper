@@ -1,5 +1,6 @@
 package com.inshot.hx.myhelper.chat.service;
 
+import com.inshot.hx.myhelper.chat.api.dto.KnowledgeReference;
 import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
 import com.inshot.hx.myhelper.chat.api.dto.SendMessageRequest;
 import com.inshot.hx.myhelper.chat.api.dto.SendMessageResponse;
@@ -64,9 +65,10 @@ public class ChatService {
         var chatResult = aiService.chat(conversationId, context.dialogueHistory(), userContent,
                 context.knowledge(), context.historyReferences());
         var aiResponse = chatResult.response();
+        var referenceSources = chatResult.references().stream().map(KnowledgeReference::source).distinct().toList();
         var assistantMessage = messageService.saveAssistantMessage(userId, conversationId, userMessage.id(),
                 aiResponse.reply(), aiResponse.model(),
-                aiResponse.usage() == null ? 0 : aiResponse.usage().completionTokens());
+                aiResponse.usage() == null ? 0 : aiResponse.usage().completionTokens(), referenceSources);
         log.info("对话{}已完成AI回复，回复ID={}", conversationId, assistantMessage.id());
         boolean titlePending = titleService.enqueue(userMessage, assistantMessage);
         return new SendMessageResponse(userMessage, assistantMessage, chatResult.references(), null, titlePending);
