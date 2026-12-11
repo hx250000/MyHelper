@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, getConversations } from '../chatApi'
+import ChatMarkdown from '../components/ChatMarkdown.vue'
 import { clearSavedUserId, getSavedUserId } from '../userSession'
 
 const router = useRouter()
@@ -310,14 +311,14 @@ onUnmounted(() => {
             <img v-if="message.role !== 'user'" src="/myhelper.svg" alt="" width="32" height="32" />
             <div class="chat-turn-body">
               <p class="chat-turn-name">{{ message.role === 'user' ? '你' : 'MyHelper' }}</p>
-              <p class="chat-bubble">{{ message.content }}</p>
+              <ChatMarkdown :content="message.content" />
             </div>
           </div>
           <template v-if="pendingMessage">
             <div class="chat-turn chat-turn--user">
               <div class="chat-turn-body">
                 <p class="chat-turn-name">你</p>
-                <p class="chat-bubble">{{ pendingMessage }}</p>
+                <ChatMarkdown :content="pendingMessage" />
               </div>
             </div>
             <div class="chat-turn">
