@@ -1,8 +1,6 @@
 package com.inshot.hx.myhelper.config;
 
-import com.inshot.hx.myhelper.tools.InspectableSimpleVectorStore;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
 import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -16,11 +14,6 @@ import org.springframework.context.annotation.Import;
 @ConditionalOnProperty(prefix = "myhelper.knowledge", name = "enabled", havingValue = "true")
 @Import(QdrantVectorStoreAutoConfiguration.class)
 public class KnowledgeAiConfig {
-
-    // @Bean
-    // VectorStore vectorStore(EmbeddingModel embeddingModel) {
-    //     return new InspectableSimpleVectorStore(embeddingModel);
-    // }
 
     @Bean
     ChatClient ragChatClient(ChatClient.Builder builder, VectorStore vectorStore) {

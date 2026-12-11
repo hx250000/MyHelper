@@ -22,7 +22,7 @@ async function login() {
     if (controller.signal.aborted) return
 
     saveUserId(id)
-    await router.replace({ name: 'home' })
+    await router.replace({ name: 'chat' })
   } catch (cause) {
     if (!controller.signal.aborted) error.value = `无法登录：${cause.message}`
   } finally {

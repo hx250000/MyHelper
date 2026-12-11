@@ -51,6 +51,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                     status.value(), exception.getClass().getName(), exception);
         } else {
             // 不记录原始异常消息，避免 JSON 解析错误携带请求正文或校验错误携带密码。
+            log.error("exception: exception={}, request={}",exception, request);
             log.warn("Spring MVC 请求被拒绝：status={}, exceptionType={}, reason={}",
                     status.value(), exception.getClass().getName(), message);
         }

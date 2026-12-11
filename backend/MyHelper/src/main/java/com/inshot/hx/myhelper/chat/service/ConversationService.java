@@ -112,17 +112,4 @@ public class ConversationService {
         return new ConversationListResponse(user.getUsername(), conversations);
     }
 
-    private String normalizeOptionalText(String value, int maxLength, String fieldName) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        String normalized = value.strip();
-        if (normalized.length() > maxLength) {
-            log.warn("会话字段校验失败：字段超出长度上限，fieldName={}, actualLength={}, maxLength={}",
-                    fieldName, normalized.length(), maxLength);
-            throw new BusinessException(ResultCode.BAD_REQUEST,
-                    fieldName + "不能超过 " + maxLength + " 个字符");
-        }
-        return normalized;
-    }
 }

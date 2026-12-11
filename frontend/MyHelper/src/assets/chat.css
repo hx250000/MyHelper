@@ -50,7 +50,7 @@
   outline-offset: 3px;
 }
 
-.chat-workspace button svg {
+.chat-workspace :is(button, .chat-knowledge) svg {
   flex: none;
   width: 19px;
   height: 19px;
@@ -110,6 +110,26 @@
 
 .chat-new:disabled {
   opacity: 0.68;
+}
+
+.chat-knowledge {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 42px;
+  margin-top: 0.5rem;
+  padding-inline: 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--accent);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.chat-knowledge:hover {
+  border-color: #d4dfd3;
+  background: #e2eae0;
 }
 
 .chat-recent {

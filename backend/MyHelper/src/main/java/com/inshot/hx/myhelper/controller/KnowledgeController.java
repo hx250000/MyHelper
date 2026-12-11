@@ -5,6 +5,7 @@ import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.dto.response.DebugSnapshot;
 import com.inshot.hx.myhelper.dto.response.KnowledgeDocumentSummary;
+import com.inshot.hx.myhelper.dto.response.KnowledgeIndexChunk;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
 import com.inshot.hx.myhelper.service.KnowledgeDebugExportService;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
@@ -66,6 +67,13 @@ public class KnowledgeController {
         return ApiResponse.success(internalKnowledgeService.listUserDocuments(userId));
     }
 
+    @GetMapping("/my/documents/preview")
+    public ResponseEntity<ApiResponse<List<KnowledgeIndexChunk>>> previewMyDocument(
+            @RequestParam("userId") String userId, @RequestParam("filename") String filename) {
+        var chunks = internalKnowledgeService.previewUserDocument(userId, filename);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(chunks));
+    }
+
     //mysql
 //    @PostMapping(value = "/my/mysql/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
 //            produces = MediaType.APPLICATION_JSON_VALUE)
@@ -75,15 +83,22 @@ public class KnowledgeController {
 //    }
 
     //公共查询
-    @GetMapping(value = "/public/search")
-    public ApiResponse<List<Document>> search(@RequestParam("query")String query){
+    @GetMapping(value = "/search/public")
+    public ApiResponse<List<Document>> publicSearch(@RequestParam("query")String query){
         return ApiResponse.success(internalKnowledgeService.searchFromPublicKb(query));
     }
 
     //个人查询
-    @GetMapping(value = "/my/search")
+    @GetMapping(value = "/search/my")
     public ApiResponse<List<Document>> userSearch(@RequestParam("query")String query, @RequestParam("userId") String userId){
         return ApiResponse.success(internalKnowledgeService.searchFromUserKb(query, userId));
+    }
+
+    @GetMapping("/search/global")
+    public ResponseEntity<ApiResponse<List<Document>>> globalSearch(
+            @RequestParam("query") String query, @RequestParam("userId") String userId) {
+        var matches = internalKnowledgeService.searchFromGlobalKb(query, userId);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(matches));
     }
 
     //mysql

@@ -1,0 +1,75 @@
+.knowledge-page {
+  min-height: 100%;
+  padding: clamp(1rem, 5vw, 3rem);
+  padding-top: 1rem;
+  box-sizing: border-box;
+  background: #faf9f5;
+  color: #22342d;
+  font:
+    15px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+}
+
+.knowledge-content {
+  max-width: 48rem;
+  margin-inline: auto;
+}
+
+.knowledge-back {
+  color: #245546;
+  font-weight: 650;
+}
+
+.knowledge-page h1 {
+  margin: 0.75rem 0 1.25rem;
+  font-size: 1.75rem;
+}
+
+.knowledge-library {
+  padding: clamp(1rem, 4vw, 1.5rem);
+  padding-top: 0.8rem;
+  border: 1px solid #e0e4dd;
+  border-radius: 14px;
+  background: #fff;
+}
+
+.knowledge-library h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-library p,
+.knowledge-library caption {
+  margin: 0.35rem 0 0;
+  color: #596960;
+}
+
+.knowledge-library header {
+  margin-bottom: 1rem;
+}
+
+.knowledge-error p {
+  color: #7d3b28;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-error button {
+  min-height: 40px;
+  margin-top: 0.65rem;
+  padding-inline: 0.85rem;
+  border: 1px solid #cbd8cd;
+  border-radius: 9px;
+  background: #e1ebe0;
+  color: #245546;
+  font: inherit;
+  cursor: pointer;
+}
+
+.knowledge-page :focus-visible {
+  outline: 2px solid #53846e;
+  outline-offset: 3px;
+}

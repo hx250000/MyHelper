@@ -58,16 +58,25 @@ curl -i 'http://localhost:8080/api/messages/history?userId=aB3dE5fG7hI9jK1m&conv
 | --- | --- | --- | --- |
 | POST | `/api/knowledge/public/documents` | `/api/knowledge/my/documents` | `multipart/form-data` 的 `file`；个人库另传 `userId` |
 | GET | `/api/knowledge/public/documents` | `/api/knowledge/my/documents` | 个人库传 `userId` |
+| GET | — | `/api/knowledge/my/documents/preview` | `userId`、`filename`（列表返回的完整文件名） |
 | GET | `/api/knowledge/public/search` | `/api/knowledge/my/search` | `query`；个人库另传 `userId` |
 | DELETE | `/api/knowledge/public/delete` | `/api/knowledge/my/delete` | `filename`；个人库另传 `userId` |
 
-上传支持非空的 `.md` 文件（单文件最多 4 MB，请求最大 10 MB）。在相同知识库范围内再次上传同名文件会替换索引；上传成功返回 `source` 和 `chunkCount`。列表返回按文件名排序的 `{filename, chunkCount, ownerId}` 数组；公库的 `ownerId` 是 `public`，空库返回 `[]`。搜索返回匹配的 Spring AI 文档对象；删除返回请求指定的文件名，即使没有匹配的切片。
+上传支持非空的 `.md` 文件（单文件最多 4 MB，请求最大 10 MB）。在相同知识库范围内再次上传同名文件会替换索引；上传成功返回 `source` 和 `chunkCount`。列表返回按文件名排序的 `{filename, chunkCount, ownerId}` 数组；公库的 `ownerId` 是 `public`，空库返回 `[]`。搜索返回匹配的 Spring AI 文档对象。
+
+`GET /api/knowledge/search` 是全局搜索，必传非空的 `query` 和有效的 `userId`。它只搜索公共库（`public/public`）和该用户的私有库（`private/<userId>`），按相似度统一排名，以 0.6 为匹配阈值，合计最多返回 5 个切片，无匹配时返回 `[]`。结果可通过 `metadata.knowledge_type` 区分公库与私库，响应包含 `Cache-Control: no-store`。缺参、空白参数或用户不存在时返回 400；`userId` 只是归属参数，不是鉴权凭据。
+
+文档删除同时匹配 Qdrant 元数据 `source`（完整文件名，区分大小写）、`knowledge_type` 和 `owner_id`：个人库使用 `private` 和传入的 `userId`，公共库使用 `public` 和固定的 `public`。接口按匹配到的点 ID 删除全部切片，不会删除整个库、本地原文件或其他范围的同名文档。没有匹配时仍返回传入的文件名；个人库删除会检查用户是否存在，但这不是身份认证。
+
+后端日志可按 `knowledge_document_upload` 和 `knowledge_document_delete` 筛选。日志区分新增、同名替换、删除和未找到，包含库类型、归属 ID、文件名和切片数；索引操作异常时会标明失败阶段。操作日志不记录文档正文或向量。
+
+个人索引预览按私有库、`userId` 和 `filename` 精确筛选，返回 `{id, chunkIndex, text}` 数组和 `Cache-Control: no-store`。`chunkIndex` 从 0 开始，未记录顺序的旧片段以 `null` 返回并排在最后。没有匹配的索引时返回 404。预览只返回实际索引的文本，不返回完整上传原文或向量；和其他个人接口一样，`userId` 只是归属参数，不是鉴权凭据。
 
 ```sh
 curl -i http://localhost:8080/api/knowledge/public/documents \
   -F 'file=@notes.md'
 
-curl -iG http://localhost:8080/api/knowledge/my/search \
+curl -iG http://localhost:8080/api/knowledge/search \
   --data-urlencode 'userId=aB3dE5fG7hI9jK1m' \
   --data-urlencode 'query=怎么配置？'
 ```

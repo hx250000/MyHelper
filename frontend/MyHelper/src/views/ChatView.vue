@@ -244,6 +244,13 @@ onUnmounted(() => {
         新对话
       </button>
 
+      <RouterLink class="chat-knowledge" :to="{ name: 'knowledge' }">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 5h12a2 2 0 0 1 2 2v13H7a2 2 0 0 1-2-2zm0 13a2 2 0 0 1 2-2h12M9 9h6" />
+        </svg>
+        知识库管理
+      </RouterLink>
+
       <nav class="chat-recent" aria-label="历史会话">
         <h2>历史会话</h2>
         <ul v-if="canChat && conversations.length" class="chat-conversations">

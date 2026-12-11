@@ -1,8 +1,10 @@
 package com.inshot.hx.myhelper.service;
 
 import com.google.common.util.concurrent.Futures;
+import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.dto.response.KnowledgeDocumentSummary;
+import com.inshot.hx.myhelper.dto.response.KnowledgeIndexChunk;
 import com.inshot.hx.myhelper.repository.UserRepository;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.ValueFactory;
@@ -13,12 +15,15 @@ import io.qdrant.client.grpc.Points.ScrollPoints;
 import io.qdrant.client.grpc.Points.ScrollResponse;
 import io.qdrant.client.grpc.Points.SearchPoints;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 import org.springframework.ai.vectorstore.qdrant.autoconfigure.QdrantVectorStoreProperties;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
@@ -29,17 +34,21 @@ import java.util.UUID;
 
 import static io.qdrant.client.ConditionFactory.filter;
 import static io.qdrant.client.ConditionFactory.matchKeyword;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+@ExtendWith(OutputCaptureExtension.class)
 class InternalKnowledgeServiceTest {
 
     @Test
@@ -76,6 +85,35 @@ class InternalKnowledgeServiceTest {
     }
 
     @Test
+    void globalSearchSendsOneQueryWithSeparatePublicAndPrivateScopesToQdrant() {
+        var client = mock(QdrantClient.class);
+        var embedding = mock(EmbeddingModel.class);
+        when(embedding.embed("network")).thenReturn(new float[]{1.0f});
+        when(client.searchAsync(any(SearchPoints.class))).thenReturn(Futures.immediateFuture(List.of()));
+
+        var properties = new QdrantVectorStoreProperties();
+        var vectorStore = QdrantVectorStore.builder(client, embedding)
+                .collectionName(properties.getCollectionName())
+                .build();
+        var users = mock(UserService.class);
+        var service = new InternalKnowledgeService(vectorStore, client, properties, users);
+
+        assertThat(service.searchFromGlobalKb("network", "user-a")).isEmpty();
+
+        verify(users).validateUser("user-a");
+        verify(embedding).embed("network");
+        var request = ArgumentCaptor.forClass(SearchPoints.class);
+        verify(client).searchAsync(request.capture());
+        var search = request.getValue();
+        assertEquals(Filter.newBuilder()
+                .addShould(filter(scope("public", "public")))
+                .addShould(filter(scope("private", "user-a")))
+                .build(), search.getFilter());
+        assertEquals(5, search.getLimit());
+        assertEquals(0.6f, search.getScoreThreshold());
+    }
+
+    @Test
     void searchRejectsBlankQueryBeforeCallingVectorStore() {
         var vectorStore = mock(VectorStore.class);
         var service = new InternalKnowledgeService(vectorStore, mock(QdrantClient.class),
@@ -83,11 +121,13 @@ class InternalKnowledgeServiceTest {
 
         assertThrows(BusinessException.class, () -> service.searchFromPublicKb(" "));
         assertThrows(BusinessException.class, () -> service.searchFromUserKb(" ", "user-a"));
+        assertThrows(BusinessException.class, () -> service.searchFromGlobalKb(" ", "user-a"));
+        assertThrows(BusinessException.class, () -> service.searchFromGlobalKb("network", " "));
         verifyNoInteractions(vectorStore);
     }
 
     @Test
-    void privateSearchUploadAndListRejectUnknownUserBeforeCallingQdrant() {
+    void privateOperationsRejectUnknownUserBeforeCallingQdrant() {
         var client = mock(QdrantClient.class);
         var vectorStore = mock(VectorStore.class);
         var users = mock(UserRepository.class);
@@ -96,8 +136,11 @@ class InternalKnowledgeServiceTest {
                 new UserService(users, mock(PasswordEncoder.class)));
 
         assertThrows(BusinessException.class, () -> service.searchFromUserKb("network", "missing"));
+        assertThrows(BusinessException.class, () -> service.searchFromGlobalKb("network", "missing"));
         assertThrows(BusinessException.class, () -> service.userIndexMarkdown(markdown(), "missing"));
         assertThrows(BusinessException.class, () -> service.listUserDocuments("missing"));
+        assertThrows(BusinessException.class, () -> service.previewUserDocument("missing", "network.md"));
+        assertThrows(BusinessException.class, () -> service.userDeleteDocument("network.md", "missing"));
         verifyNoInteractions(client, vectorStore);
     }
 
@@ -160,7 +203,55 @@ class InternalKnowledgeServiceTest {
     }
 
     @Test
-    void replacingSameNamedPrivateDocumentsUsesEachOwnersScope() {
+    void previewUsesExactPrivateDocumentScopeAndReturnsOrderedChunksAcrossPages() {
+        var client = mock(QdrantClient.class);
+        var vectors = mock(VectorStore.class);
+        var users = mock(UserService.class);
+        var properties = new QdrantVectorStoreProperties();
+        properties.setCollectionName("internal-knowledge");
+        properties.setContentFieldName("doc_content");
+        var service = new InternalKnowledgeService(vectors, client, properties, users);
+        String firstId = UUID.randomUUID().toString();
+        String secondId = UUID.randomUUID().toString();
+        String legacyId = UUID.randomUUID().toString();
+        String filename = "网络 & DNS+.md";
+        when(client.scrollAsync(any(ScrollPoints.class))).thenReturn(
+                Futures.immediateFuture(ScrollResponse.newBuilder()
+                        .addResult(point(secondId, "## TCP\n传输协议", filename, 1))
+                        .setNextPageOffset(pointId(secondId))
+                        .build()),
+                Futures.immediateFuture(ScrollResponse.newBuilder()
+                        .addResult(point(legacyId, "未记录顺序", filename, 0).toBuilder().removePayload("chunk_index"))
+                        .addResult(point(firstId, "## DNS\n域名解析", filename, 0))
+                        .build()),
+                Futures.immediateFuture(ScrollResponse.getDefaultInstance()));
+
+        assertEquals(List.of(new KnowledgeIndexChunk(firstId, 0L, "## DNS\n域名解析"),
+                new KnowledgeIndexChunk(secondId, 1L, "## TCP\n传输协议"),
+                new KnowledgeIndexChunk(legacyId, null, "未记录顺序")), service.previewUserDocument("user-a", filename));
+        assertEquals(ResultCode.NOT_FOUND, assertThrows(BusinessException.class,
+                () -> service.previewUserDocument("user-b", filename)).getResultCode());
+        assertEquals(ResultCode.BAD_REQUEST, assertThrows(BusinessException.class,
+                () -> service.previewUserDocument("user-a", " ")).getResultCode());
+
+        var requests = ArgumentCaptor.forClass(ScrollPoints.class);
+        verify(client, times(3)).scrollAsync(requests.capture());
+        var pages = requests.getAllValues();
+        assertFalse(pages.getFirst().hasOffset());
+        assertEquals(pointId(secondId), pages.get(1).getOffset());
+        for (int i = 0; i < pages.size(); i++) {
+            var page = pages.get(i);
+            assertEquals(documentScope("private", i < 2 ? "user-a" : "user-b").toBuilder()
+                    .addMust(matchKeyword("source", filename)).build(), page.getFilter());
+            assertEquals("internal-knowledge", page.getCollectionName());
+            assertEquals(List.of("doc_content", "chunk_index"), page.getWithPayload().getInclude().getFieldsList());
+            assertFalse(page.getWithVectors().getEnable());
+        }
+        verifyNoInteractions(vectors);
+    }
+
+    @Test
+    void replacingSameNamedPrivateDocumentsUsesEachOwnersScope(CapturedOutput output) {
         var client = mock(QdrantClient.class);
         var vectorStore = mock(VectorStore.class);
         var users = mock(UserService.class);
@@ -195,6 +286,7 @@ class InternalKnowledgeServiceTest {
                     requests.getAllValues().get(i).getFilter());
             var chunks = writes.getAllValues().get(i);
             assertEquals(2, chunks.size());
+            assertEquals(List.of(0, 1), chunks.stream().map(chunk -> chunk.getMetadata().get("chunk_index")).toList());
             for (var chunk : chunks) {
                 assertEquals("network.md", chunk.getMetadata().get("source"));
                 assertEquals("private", chunk.getMetadata().get("knowledge_type"));
@@ -202,6 +294,113 @@ class InternalKnowledgeServiceTest {
             }
         }
         assertEquals(List.of(List.of(oldA), List.of(oldB)), deletes.getAllValues());
+        for (String ownerId : ownerIds) {
+            assertThat(output.getAll()).contains("knowledge_document_upload result=replaced knowledgeType=private ownerId="
+                    + ownerId + " filename=\"network.md\" chunkCount=2 replacedChunkCount=1");
+        }
+    }
+
+    @Test
+    void addsDocumentAndLogsOnlyIndexMetadata(CapturedOutput output) {
+        var client = mock(QdrantClient.class);
+        var vectors = mock(VectorStore.class);
+        var service = new InternalKnowledgeService(vectors, client, new QdrantVectorStoreProperties(),
+                mock(UserService.class));
+        when(client.scrollAsync(any(ScrollPoints.class)))
+                .thenReturn(Futures.immediateFuture(ScrollResponse.getDefaultInstance()));
+
+        assertEquals(2, service.publicIndexMarkdown(markdown()).chunkCount());
+
+        assertThat(output.getAll())
+                .contains("knowledge_document_upload result=added knowledgeType=public ownerId=public"
+                        + " filename=\"network.md\" chunkCount=2 replacedChunkCount=0")
+                .doesNotContain("域名解析", "传输协议");
+    }
+
+    @Test
+    void logsUploadWriteFailureWithoutLoggingUpstreamMessageOrSuccess(CapturedOutput output) {
+        var client = mock(QdrantClient.class);
+        var vectors = mock(VectorStore.class);
+        var service = new InternalKnowledgeService(vectors, client, new QdrantVectorStoreProperties(),
+                mock(UserService.class));
+        when(client.scrollAsync(any(ScrollPoints.class)))
+                .thenReturn(Futures.immediateFuture(ScrollResponse.getDefaultInstance()));
+        doThrow(new IllegalStateException("private-upstream-details")).when(vectors).add(anyList());
+
+        assertEquals(ResultCode.AI_UNAVAILABLE, assertThrows(BusinessException.class,
+                () -> service.userIndexMarkdown(markdown(), "user-a")).getResultCode());
+        assertThat(output.getAll())
+                .contains("knowledge_document_upload result=failed stage=index_write knowledgeType=private ownerId=user-a"
+                        + " filename=\"network.md\" chunkCount=2 exceptionType=java.lang.IllegalStateException")
+                .doesNotContain("private-upstream-details", "result=added", "result=replaced");
+    }
+
+    @Test
+    void deletesAllMatchingChunksByExactFilenameAndScope(CapturedOutput output) {
+        var client = mock(QdrantClient.class);
+        var vectors = mock(VectorStore.class);
+        var users = mock(UserService.class);
+        var service = new InternalKnowledgeService(vectors, client, new QdrantVectorStoreProperties(), users);
+        String filename = "网络 & DNS+.md";
+        var first = pointId(UUID.randomUUID().toString());
+        var second = pointId(UUID.randomUUID().toString());
+        var publicPoint = pointId(UUID.randomUUID().toString());
+        when(client.scrollAsync(any(ScrollPoints.class))).thenReturn(
+                Futures.immediateFuture(ScrollResponse.newBuilder()
+                        .addResult(RetrievedPoint.newBuilder().setId(first)).setNextPageOffset(first).build()),
+                Futures.immediateFuture(ScrollResponse.newBuilder()
+                        .addResult(RetrievedPoint.newBuilder().setId(second)).build()),
+                Futures.immediateFuture(ScrollResponse.getDefaultInstance()),
+                Futures.immediateFuture(ScrollResponse.newBuilder()
+                        .addResult(RetrievedPoint.newBuilder().setId(publicPoint)).build()));
+
+        assertEquals(filename, service.userDeleteDocument(filename, "user-a"));
+        assertEquals(filename, service.userDeleteDocument(filename, "user-b")); // no match
+        assertEquals(filename, service.publicDeleteDocument(filename));
+        assertEquals(ResultCode.BAD_REQUEST, assertThrows(BusinessException.class,
+                () -> service.userDeleteDocument(" ", "user-a")).getResultCode());
+
+        var requests = ArgumentCaptor.forClass(ScrollPoints.class);
+        verify(client, times(4)).scrollAsync(requests.capture());
+        var pages = requests.getAllValues();
+        assertEquals(first, pages.get(1).getOffset());
+        var owners = List.of("user-a", "user-a", "user-b", "public");
+        for (int i = 0; i < owners.size(); i++) {
+            assertEquals(Filter.newBuilder()
+                    .addMust(matchKeyword("source", filename))
+                    .addMust(matchKeyword("knowledge_type", i == 3 ? "public" : "private"))
+                    .addMust(matchKeyword("owner_id", owners.get(i))).build(), pages.get(i).getFilter());
+        }
+
+        var deletes = ArgumentCaptor.<List<String>>captor();
+        verify(vectors, times(2)).delete(deletes.capture());
+        assertEquals(List.of(List.of(first.getUuid(), second.getUuid()), List.of(publicPoint.getUuid())),
+                deletes.getAllValues());
+        assertThat(output.getAll()).contains(
+                "knowledge_document_delete result=deleted knowledgeType=private ownerId=user-a filename=\"网络 & DNS+.md\" deletedChunkCount=2",
+                "knowledge_document_delete result=not_found knowledgeType=private ownerId=user-b filename=\"网络 & DNS+.md\" deletedChunkCount=0",
+                "knowledge_document_delete result=deleted knowledgeType=public ownerId=public filename=\"网络 & DNS+.md\" deletedChunkCount=1");
+    }
+
+    @Test
+    void logsDeleteFailureWithFilenameOnOneLineAndWithoutSuccess(CapturedOutput output) {
+        var client = mock(QdrantClient.class);
+        var vectors = mock(VectorStore.class);
+        var service = new InternalKnowledgeService(vectors, client, new QdrantVectorStoreProperties(),
+                mock(UserService.class));
+        var point = pointId(UUID.randomUUID().toString());
+        when(client.scrollAsync(any(ScrollPoints.class))).thenReturn(Futures.immediateFuture(ScrollResponse.newBuilder()
+                .addResult(RetrievedPoint.newBuilder().setId(point)).build()));
+        var failure = new IllegalStateException("private-upstream-details");
+        doThrow(failure).when(vectors).delete(List.of(point.getUuid()));
+
+        String filename = "line\nbreak\".md";
+        assertEquals(failure, assertThrows(IllegalStateException.class,
+                () -> service.userDeleteDocument(filename, "user-a")));
+        assertThat(output.getAll())
+                .contains("knowledge_document_delete result=failed stage=delete_chunks knowledgeType=private ownerId=user-a"
+                        + " filename=\"line?break\\\".md\" matchedChunkCount=1 exceptionType=java.lang.IllegalStateException")
+                .doesNotContain(filename, "private-upstream-details", "result=deleted");
     }
 
     @Test

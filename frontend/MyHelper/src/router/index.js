@@ -7,9 +7,28 @@ const router = createRouter({
   routes: [
     {
       path: '/',
-      name: 'home',
+      redirect: { name: 'chat' },
+    },
+    {
+      path: '/chat',
+      name: 'chat',
       component: ChatView,
       meta: { requiresUserId: true },
+    },
+    {
+      path: '/knowledge',
+      name: 'knowledge',
+      component: () => import('../views/KnowledgeView.vue'),
+      meta: { requiresUserId: true },
+    },
+    {
+      path: '/knowledge/preview',
+      name: 'knowledge-preview',
+      component: () => import('../views/KnowledgePreviewView.vue'),
+      meta: { requiresUserId: true },
+      props: (route) => ({
+        filename: typeof route.query.filename === 'string' ? route.query.filename : '',
+      }),
     },
     {
       path: '/login',
@@ -30,7 +49,7 @@ const router = createRouter({
 router.beforeEach((to) => {
   const userId = getSavedUserId()
   if (to.meta.requiresUserId && !userId) return { name: 'login', replace: true }
-  if (to.name === 'login' && userId) return { name: 'home', replace: true }
+  if (to.name === 'login' && userId) return { name: 'chat', replace: true }
 })
 
 export default router
