@@ -4,6 +4,7 @@ import com.inshot.hx.myhelper.chat.api.dto.SendMessageRequest;
 import com.inshot.hx.myhelper.chat.persistence.Conversation;
 import com.inshot.hx.myhelper.chat.persistence.ConversationRepository;
 import com.inshot.hx.myhelper.chat.service.ChatService;
+import com.inshot.hx.myhelper.chat.service.ConversationTitleService;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.entity.User;
@@ -25,10 +26,12 @@ import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.ApplicationContext;
+import org.springframework.http.MediaType;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import java.util.List;
@@ -47,6 +50,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
         "spring.config.import=",
@@ -66,10 +72,13 @@ class MyHelperApplicationTests {
             .baseUrl("http://localhost:9999/v1/").model("test-model").maxTokens(512).build();
 
     @Autowired
-    private ApplicationContext context;
+    private WebApplicationContext context;
 
     @Autowired
     private ChatService chatService;
+
+    @Autowired
+    private ConversationTitleService conversationTitles;
 
     @Autowired
     private ConversationRepository conversations;
@@ -112,10 +121,80 @@ class MyHelperApplicationTests {
                         .flatMap(method -> mapping.getPatternValues().stream().map(path -> method.name() + " " + path)))
                 .toList();
 
-        for (String route : List.of("POST /api/chat/send", "POST /api/conversation/new",
+        for (String route : List.of("POST /api/chat/send", "POST /api/conversation/new", "POST /api/conversation/rename",
                 "GET /api/conversation/my", "GET /api/messages/history", "POST /api/ai/chat/nomemory")) {
             assertTrue(registered.contains(route), () -> "缺少聊天接口：" + route);
         }
+    }
+
+    @Test
+    void manualRenameSavesAndReturnsTheTrimmedTitle() {
+        var request = newChatRequest("rename-owner");
+
+        assertEquals("手动标题", conversationTitles.renameTitleManually(
+                request.conversationId(), request.userId(), "  手动标题  "));
+        assertEquals("手动标题", conversations.findById(request.conversationId()).orElseThrow().getTitle());
+        assertEquals("手动标题", conversationTitles.renameTitleManually(
+                request.conversationId(), request.userId(), "手动标题"));
+    }
+
+    @Test
+    void manualRenameRejectsInvalidTitles() {
+        var request = newChatRequest("rename-invalid");
+
+        for (String invalidTitle : new String[]{null, " \t ", "长".repeat(256)}) {
+            var error = assertThrows(BusinessException.class, () -> conversationTitles.renameTitleManually(
+                    request.conversationId(), request.userId(), invalidTitle));
+            assertEquals(ResultCode.BAD_REQUEST, error.getResultCode());
+        }
+        assertEquals(Conversation.DEFAULT_TITLE, conversations.findById(request.conversationId()).orElseThrow().getTitle());
+    }
+
+    @Test
+    void manualRenameRequiresAnExactOwnerId() {
+        var request = newChatRequest("rename-exact");
+
+        for (String wrongOwnerId : new String[]{null, " ", "other-user", " " + request.userId() + " "}) {
+            var error = assertThrows(BusinessException.class, () -> conversationTitles.renameTitleManually(
+                    request.conversationId(), wrongOwnerId, "新标题"));
+            assertEquals(ResultCode.FORBIDDEN, error.getResultCode());
+        }
+        assertEquals(Conversation.DEFAULT_TITLE, conversations.findById(request.conversationId()).orElseThrow().getTitle());
+    }
+
+    @Test
+    void manualRenameReturnsNotFoundForMissingOrDeletedConversations() {
+        var request = newChatRequest("rename-deleted");
+
+        for (Long missingId : new Long[]{null, Long.MAX_VALUE}) {
+            var error = assertThrows(BusinessException.class,
+                    () -> conversationTitles.renameTitleManually(missingId, request.userId(), "新标题"));
+            assertEquals(ResultCode.NOT_FOUND, error.getResultCode());
+        }
+
+        var conversation = conversations.findById(request.conversationId()).orElseThrow();
+        conversation.setDeleted(true);
+        conversations.saveAndFlush(conversation);
+
+        var missing = assertThrows(BusinessException.class,
+                () -> conversationTitles.renameTitleManually(request.conversationId(), request.userId(), "新标题"));
+        assertEquals(ResultCode.NOT_FOUND, missing.getResultCode());
+        assertEquals(Conversation.DEFAULT_TITLE, conversations.findById(request.conversationId()).orElseThrow().getTitle());
+    }
+
+    @Test
+    void manualRenameEndpointForbidsChangingAnotherUsersConversation() throws Exception {
+        var owner = newChatRequest("rename-http-own");
+        var other = users.saveAndFlush(new User("rename-http-peer", "rename-http-peer"));
+        var mvc = MockMvcBuilders.webAppContextSetup(context).build();
+
+        mvc.perform(post("/api/conversation/rename").contentType(MediaType.APPLICATION_JSON).content("""
+                {"conversationId": %d, "userId": "%s", "newName": "新标题"}
+                """.formatted(owner.conversationId(), other.getId())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(ResultCode.FORBIDDEN.code()));
+
+        assertEquals(Conversation.DEFAULT_TITLE, conversations.findById(owner.conversationId()).orElseThrow().getTitle());
     }
 
     @Test

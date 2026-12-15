@@ -3,7 +3,9 @@ package com.inshot.hx.myhelper.chat.api;
 import com.inshot.hx.myhelper.chat.api.dto.ConversationListResponse;
 import com.inshot.hx.myhelper.chat.api.dto.ConversationResponse;
 import com.inshot.hx.myhelper.chat.api.dto.CreateConversationRequest;
+import com.inshot.hx.myhelper.chat.api.dto.RenameConversationRequest;
 import com.inshot.hx.myhelper.chat.service.ConversationService;
+import com.inshot.hx.myhelper.chat.service.ConversationTitleService;
 import com.inshot.hx.myhelper.common.api.ApiResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -20,9 +22,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class ConversationController {
 
     private final ConversationService conversationService;
+    private final ConversationTitleService conversationTitleService;
 
-    public ConversationController(ConversationService conversationService) {
+    public ConversationController(ConversationService conversationService,
+                                  ConversationTitleService conversationTitleService) {
         this.conversationService = conversationService;
+        this.conversationTitleService = conversationTitleService;
     }
 
     @PostMapping(value = "/new",consumes = MediaType.APPLICATION_JSON_VALUE,
@@ -32,6 +37,17 @@ public class ConversationController {
     public ApiResponse<ConversationResponse> createConversation(
             @RequestBody CreateConversationRequest request) {
         return ApiResponse.success(conversationService.createConversation(request));
+    }
+
+    @PostMapping(value = "/rename")
+    public ApiResponse<String> renameConversation(
+            @RequestBody RenameConversationRequest renameConversationRequest
+            ){
+        return ApiResponse.success(conversationTitleService.renameTitleManually(
+                renameConversationRequest.getConversationId(),
+                renameConversationRequest.getUserId(),
+                renameConversationRequest.getNewName()
+        ));
     }
     
     @GetMapping("/my") 

@@ -23,12 +23,15 @@ curl -i http://localhost:8080/api/users/register \
 | 方法与路径 | 请求 | 成功响应中的 `data` |
 | --- | --- | --- |
 | `POST /api/conversation/new` | JSON：`userId` | HTTP 201；会话对象 |
+| `POST /api/conversation/rename` | JSON：`conversationId`、`userId`、`newName` | 去除首尾空白后的标题字符串 |
 | `GET /api/conversation/my` | 查询参数：`userId` | `{username, conversations}` |
 | `GET /api/messages/history` | 查询参数：`userId`、`conversationId` | 消息数组，按会话内 `sequence` 递增 |
 | `POST /api/chat/send` | JSON：`userId`、`conversationId`、`content` | `{userMessage, assistantMessage, references, conversationTitle, conversationTitlePending}` |
 | `POST /api/ai/chat/nomemory` | JSON：`message` | `{reply, id, model, finishReason, usage}`；不查会话、不保存消息 |
 
 会话对象包含 `id`、`userId`、`title`、`modelName`、`createdAt`、`updatedAt`。创建时只使用 `userId`；请求 DTO 虽有 `title`、`modelName`，当前服务不会应用它们。初始标题为「新对话」，`modelName` 为 `null`，实际聊天模型来自后端配置。会话列表接口未显式排序，前端按 `id` 降序展示。
+
+手动改名时，请求中的 `userId` 若与会话所属用户不一致，返回 HTTP 403，不修改标题；会话不存在或已删除时返回 HTTP 404。此处校验的是会话归属，`userId` 不是登录凭据。
 
 消息对象包含 `id`、`conversationId`、`role`、`content`、`sequence`、`status`、`modelName`、`tokenCount`、`createdAt`、`updatedAt`、`referenceSources`。时间字段是服务端 `LocalDateTime`，不包含时区。
 

@@ -5,8 +5,6 @@ import com.inshot.hx.myhelper.chat.api.dto.ConversationResponse;
 import com.inshot.hx.myhelper.chat.api.dto.CreateConversationRequest;
 import com.inshot.hx.myhelper.chat.persistence.Conversation;
 import com.inshot.hx.myhelper.chat.persistence.ConversationRepository;
-import com.inshot.hx.myhelper.chat.persistence.MessageRole;
-import com.inshot.hx.myhelper.chat.persistence.MessageStatus;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.repository.UserRepository;
@@ -50,21 +48,10 @@ public class ConversationService {
         }
     }
 
+    // 释放会话锁
     @Transactional
     public void releaseChat(Long conversationId) {
         conversationRepository.releaseChat(conversationId);
-    }
-
-    /** 只为尚未命名且没有更早已完成回复的会话生成标题。 */
-    @Transactional(readOnly = true)
-    public boolean needsTitle(Long conversationId, long replySequence) {
-        return conversationRepository.needsTitle(conversationId, replySequence, Conversation.DEFAULT_TITLE,
-                MessageRole.ASSISTANT, MessageStatus.COMPLETED);
-    }
-
-    @Transactional
-    public boolean saveGeneratedTitle(Long conversationId, String title) {
-        return conversationRepository.updateDefaultTitle(conversationId, Conversation.DEFAULT_TITLE, title) == 1;
     }
 
     @Transactional
@@ -110,6 +97,14 @@ public class ConversationService {
                 .map(ConversationResponse::from)
                 .toList();
         return new ConversationListResponse(user.getUsername(), conversations);
+    }
+
+    public void validateConversationId(long conversationId){
+        if (conversationId<=0){
+            throw new BusinessException("对话不存在！");
+        }
+        Conversation conversation=conversationRepository.findById(conversationId)
+                .orElseThrow(()->new BusinessException("对话不存在！"));
     }
 
 }

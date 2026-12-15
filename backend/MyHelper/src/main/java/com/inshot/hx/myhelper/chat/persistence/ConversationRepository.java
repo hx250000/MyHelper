@@ -18,7 +18,7 @@ public interface ConversationRepository extends JpaRepository<Conversation, Long
     
     List<Conversation> findConversationByUser_Id(String userid);
 
-    /** 同一会话的消息写入串行分配序号，锁仅在保存事务期间持有。 */
+    /** 锁住会话行以串行分配消息序号，或在同一事务内校验状态并手动改名。 */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from Conversation c where c.id = :id")
     Optional<Conversation> findByIdForUpdate(@Param("id") Long id);
@@ -38,10 +38,10 @@ public interface ConversationRepository extends JpaRepository<Conversation, Long
     @Modifying
     @Query("""
             update Conversation c set c.title = :title
-            where c.id = :id and c.deleted = false and c.title = :defaultTitle
+            where c.id = :id and c.deleted = false
             """)
-    int updateDefaultTitle(@Param("id") Long id, @Param("defaultTitle") String defaultTitle,
-                           @Param("title") String title);
+    int updateTitle(@Param("id") Long id,
+                    @Param("title") String title);
 
     @Modifying
     @Query(value = "update conversation set busy = true where id = :id and busy = false and deleted = false",
