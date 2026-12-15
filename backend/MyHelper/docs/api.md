@@ -2,7 +2,7 @@
 
 本地地址默认为 `http://localhost:8080`。普通 JSON 响应采用 `{code, message, data}`，详见[统一返回格式](api-response.md)。以下列出当前已注册的业务接口。
 
-**仅用于可信开发环境。** 后端尚不验证用户身份；调用方提交的 `userId` 只是数据归属参数。当前没有登录、退出、会话删除或流式回复 API。前端「退出」只清除浏览器本地记录。
+**仅用于可信开发环境。** 后端尚不验证用户身份；调用方提交的 `userId` 只是数据归属参数。当前没有登录、退出或流式回复 API。前端「退出」只清除浏览器本地记录。
 
 ## 用户注册
 
@@ -24,6 +24,7 @@ curl -i http://localhost:8080/api/users/register \
 | --- | --- | --- |
 | `POST /api/conversation/new` | JSON：`userId` | HTTP 201；会话对象 |
 | `POST /api/conversation/rename` | JSON：`conversationId`、`userId`、`newName` | 去除首尾空白后的标题字符串 |
+| `POST /api/conversation/delete` | JSON：`conversationId`、`userId` | `{conversationId, userId, title, modelName}` |
 | `GET /api/conversation/my` | 查询参数：`userId` | `{username, conversations}` |
 | `GET /api/messages/history` | 查询参数：`userId`、`conversationId` | 消息数组，按会话内 `sequence` 递增 |
 | `POST /api/chat/send` | JSON：`userId`、`conversationId`、`content` | `{userMessage, assistantMessage, references, conversationTitle, conversationTitlePending}` |
@@ -32,6 +33,8 @@ curl -i http://localhost:8080/api/users/register \
 会话对象包含 `id`、`userId`、`title`、`modelName`、`createdAt`、`updatedAt`。创建时只使用 `userId`；请求 DTO 虽有 `title`、`modelName`，当前服务不会应用它们。初始标题为「新对话」，`modelName` 为 `null`，实际聊天模型来自后端配置。会话列表接口未显式排序，前端按 `id` 降序展示。
 
 手动改名时，请求中的 `userId` 若与会话所属用户不一致，返回 HTTP 403，不修改标题；会话不存在或已删除时返回 HTTP 404。此处校验的是会话归属，`userId` 不是登录凭据。
+
+删除会话仅设置软删除标记，不移除历史消息；所有者重复删除已删除的会话仍返回 HTTP 200。参数无效返回 400（`40000`），无权删除返回 403（`40300`），会话不存在返回 404（`40400`），正在处理消息返回 409（`40900`），可等本轮结束后重试。会话列表不返回已删除项；所有者对已删除会话读取历史或发送消息时返回 HTTP 404。
 
 消息对象包含 `id`、`conversationId`、`role`、`content`、`sequence`、`status`、`modelName`、`tokenCount`、`createdAt`、`updatedAt`、`referenceSources`。时间字段是服务端 `LocalDateTime`，不包含时区。
 

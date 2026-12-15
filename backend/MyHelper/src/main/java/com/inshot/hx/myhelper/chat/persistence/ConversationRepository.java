@@ -11,14 +11,13 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 @Repository 
 public interface ConversationRepository extends JpaRepository<Conversation, Long> {
-    // 这里可以添加自定义的查询方法，例如根据用户ID查询对话列表等
-    
-    List<Conversation> findConversationByUser_Id(String userid);
+    List<Conversation> findByUser_IdAndDeletedFalse(String userId);
 
-    /** 锁住会话行以串行分配消息序号，或在同一事务内校验状态并手动改名。 */
+    /** 锁住会话行，在同一事务内检查状态后抢占、写消息、改名或软删除。 */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from Conversation c where c.id = :id")
     Optional<Conversation> findByIdForUpdate(@Param("id") Long id);
@@ -42,6 +41,16 @@ public interface ConversationRepository extends JpaRepository<Conversation, Long
             """)
     int updateTitle(@Param("id") Long id,
                     @Param("title") String title);
+
+    @Transactional
+    @Modifying
+    @Query("""
+        update Conversation c set c.title = :title
+        where c.id = :id and c.deleted = false and c.title = :defaultTitle
+        """)
+    int updateGeneratedTitle(@Param("id") Long id,
+                             @Param("title") String title,
+                             @Param("defaultTitle") String defaultTitle);
 
     @Modifying
     @Query(value = "update conversation set busy = true where id = :id and busy = false and deleted = false",

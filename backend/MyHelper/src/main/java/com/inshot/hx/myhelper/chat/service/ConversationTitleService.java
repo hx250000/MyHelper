@@ -49,7 +49,7 @@ public class ConversationTitleService {
         try {
             if (!needsTitle(id, answer.sequence())) return false;
 
-            executor.execute(() -> generate(id, answer.sequence(), question.content(), answer.content()));
+            executor.execute(() -> generateTitle(id, answer.sequence(), question.content(), answer.content()));
             return true;
         } catch (RejectedExecutionException exception) {
             log.warn("会话标题任务未入队，conversationId={}, exceptionType={}", id, exception.getClass().getName());
@@ -59,25 +59,18 @@ public class ConversationTitleService {
         return false;
     }
 
-    private void generate(Long id, long replySequence, String question, String answer) {
+    private void generateTitle(Long id, long replySequence, String question, String answer) {
         try {
             // 排队期间会话可能已改名或删除；模型返回后再由数据库条件更新做最后保护。
             if (!needsTitle(id, replySequence)) return;
-
             String title = aiService.generateConversationTitle(id, question, answer);
-            if (title != null && renameTitle(id, title)) {
-                log.info("已保存后台生成的会话标题，conversationId={}", id);
+            if (title != null && conversationRepository.updateGeneratedTitle(
+                    id, title.strip(), Conversation.DEFAULT_TITLE) == 1) {
+                log.info("已保存后台生成的会话标题，conversationId={}，new title={}", id, title);
             }
-
         } catch (RuntimeException exception) {
             log.warn("自动生成会话标题失败，conversationId={}, exceptionType={}", id, exception.getClass().getName());
         }
-    }
-
-    @Transactional
-    public boolean renameTitle(Long conversationId, String title) {
-        log.info("对话{}更名，新名称为{}",conversationId,title);
-        return conversationRepository.updateTitle(conversationId, title.strip()) == 1;
     }
 
     @Transactional
@@ -89,7 +82,6 @@ public class ConversationTitleService {
         if (normalizedTitle.codePointCount(0, normalizedTitle.length()) > MAX_MANUAL_TITLE_LENGTH) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "标题不能超过 " + MAX_MANUAL_TITLE_LENGTH + " 个字符");
         }
-
         // 锁只持有到本次改名事务结束，确保归属、删除状态和写入针对同一行。
         Conversation conversation = conversationRepository.findByIdForUpdate(conversationId)
                 .filter(existing -> !existing.isDeleted())

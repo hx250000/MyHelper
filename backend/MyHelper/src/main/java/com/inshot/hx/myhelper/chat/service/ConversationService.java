@@ -3,10 +3,12 @@ package com.inshot.hx.myhelper.chat.service;
 import com.inshot.hx.myhelper.chat.api.dto.ConversationListResponse;
 import com.inshot.hx.myhelper.chat.api.dto.ConversationResponse;
 import com.inshot.hx.myhelper.chat.api.dto.CreateConversationRequest;
+import com.inshot.hx.myhelper.chat.api.dto.DeleteConversationResponse;
 import com.inshot.hx.myhelper.chat.persistence.Conversation;
 import com.inshot.hx.myhelper.chat.persistence.ConversationRepository;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.entity.User;
 import com.inshot.hx.myhelper.repository.UserRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -33,7 +35,8 @@ public class ConversationService {
         if (userId == null || userId.isBlank() || userId.strip().length() > 16) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "用户 ID 必须为 1 到 16 个字符");
         }
-        var conversation = conversationRepository.findById(conversationId)
+        // 与软删除串行执行，避免把检查后刚被删除的会话误判为正在处理。
+        var conversation = conversationRepository.findByIdForUpdate(conversationId)
                 .orElseThrow(() -> new BusinessException(ResultCode.NOT_FOUND, "会话不存在"));
         if (!conversation.getUser().getId().equals(userId.strip())) {
             throw new BusinessException(ResultCode.FORBIDDEN, "无权访问该会话");
@@ -61,24 +64,17 @@ public class ConversationService {
             throw new BusinessException(ResultCode.BAD_REQUEST, "用户 ID 不能为空");
         }
         String userId = request.getUserId().strip();
-        if (userId.length() > 16) {
-            log.warn("创建会话失败：用户 ID 超过 16 个字符，userIdLength={}", userId.length());
-            throw new BusinessException(ResultCode.BAD_REQUEST, "用户 ID 不能超过 16 个字符");
-        }
         // String modelName = normalizeOptionalText(request.getModelName(), 100, "模型名称");
 
         // 暂未接入登录：显式传入已存在的用户 ID，不创建占位用户，也不接受客户端实体。
   
-        var user = userRepository.findById(userId)
+        User user = userRepository.findById(userId)
                 .orElseThrow(() -> {
                     log.warn("创建会话失败：用户不存在，userId={}", userId);
                     return new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
                 });
         Conversation conversation = new Conversation(user);
         log.info("用户{}创建新会话{}", userId, conversation.getId());
-        // if (title != null) {
-        //     conversation.setTitle(title);
-        // }
         // conversation.setModelName(modelName);
 
         // 在事务内刷新并转换 DTO，确保 ID 和审计时间已生成，不暴露关联 User。
@@ -92,19 +88,33 @@ public class ConversationService {
                     log.warn("查询会话列表失败：用户不存在，userId={}", userId);
                     return new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
                 });
-        List<ConversationResponse> conversations = conversationRepository.findConversationByUser_Id(userId)
+        List<ConversationResponse> conversations = conversationRepository.findByUser_IdAndDeletedFalse(userId)
                 .stream()
                 .map(ConversationResponse::from)
                 .toList();
         return new ConversationListResponse(user.getUsername(), conversations);
     }
 
-    public void validateConversationId(long conversationId){
-        if (conversationId<=0){
-            throw new BusinessException("对话不存在！");
+    @Transactional
+    public DeleteConversationResponse deleteConversation(long conversationId, String userId) {
+        // 锁住与发送抢占相同的行，直到删除标记提交。
+        Conversation conversation = conversationRepository.findByIdForUpdate(conversationId)
+                .orElseThrow(() -> new BusinessException(ResultCode.NOT_FOUND, "会话不存在"));
+        if (!conversation.getUser().getId().equals(userId)) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "无权删除该会话");
         }
-        Conversation conversation=conversationRepository.findById(conversationId)
-                .orElseThrow(()->new BusinessException("对话不存在！"));
+        if (conversation.isBusy()) {
+            throw new BusinessException(ResultCode.CONFLICT, "会话正在处理消息，请等待回复完成后再删除");
+        }
+
+        // 受事务管理的实体会在提交时写入；已删除的会话重复请求仍返回成功。
+        conversation.setDeleted(true);
+        return new DeleteConversationResponse(
+                conversation.getId(),
+                conversation.getUser().getId(),
+                conversation.getTitle(),
+                conversation.getModelName()
+        );
     }
 
 }

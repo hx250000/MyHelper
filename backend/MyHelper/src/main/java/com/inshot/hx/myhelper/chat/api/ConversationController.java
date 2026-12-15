@@ -1,9 +1,6 @@
 package com.inshot.hx.myhelper.chat.api;
 
-import com.inshot.hx.myhelper.chat.api.dto.ConversationListResponse;
-import com.inshot.hx.myhelper.chat.api.dto.ConversationResponse;
-import com.inshot.hx.myhelper.chat.api.dto.CreateConversationRequest;
-import com.inshot.hx.myhelper.chat.api.dto.RenameConversationRequest;
+import com.inshot.hx.myhelper.chat.api.dto.*;
 import com.inshot.hx.myhelper.chat.service.ConversationService;
 import com.inshot.hx.myhelper.chat.service.ConversationTitleService;
 import com.inshot.hx.myhelper.common.api.ApiResponse;
@@ -47,6 +44,16 @@ public class ConversationController {
                 renameConversationRequest.getConversationId(),
                 renameConversationRequest.getUserId(),
                 renameConversationRequest.getNewName()
+        ));
+    }
+
+    @PostMapping(value = "/delete")
+    public ApiResponse<DeleteConversationResponse> deleteConversation(
+            @RequestBody DeleteConversationRequest deleteConversationRequest
+            ){
+        return ApiResponse.success(conversationService.deleteConversation(
+                deleteConversationRequest.conversationId(),
+                deleteConversationRequest.userId()
         ));
     }
     

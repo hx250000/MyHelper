@@ -21,7 +21,7 @@
 
 `conversation.busy` 初始为 `false`。发送开始时以条件更新抢占，结束或业务异常时在 `finally` 中另开短事务释放。写消息时锁会话行，再从该会话最大 `sequence` 分配下一序号。问题、正文回复分开提交，模型调用在数据库事务外；模型失败不回滚已保存的问题。占用没有超时时间，进程在释放前崩溃时需确认原请求已停止再人工恢复。
 
-`deleted` 已映射，消息读取、发送和标题写入会检查，但当前没有会话删除接口，列表查询也未按该字段过滤。不要把现有字段视为完整的软删除功能。
+软删除在同一事务内锁住会话行，确认无消息处理占用后设置 `deleted`，不会移除历史消息。会话列表在查询时排除已删除项；历史读取、消息发送和标题写入也检查此标记。发送抢占在同一行锁下检查删除状态，避免与删除并发时将已删除会话误报为处理中。
 
 ## 文档知识库
 
@@ -35,4 +35,4 @@
 - 手动维护 schema 时，部署历史参考文档功能前执行 [003-message-reference-sources.sql](migrations/003-message-reference-sources.sql) 添加缺失列。
 - 实体与包位置见[JPA 映射说明](addition/entity-mapping.md)。
 
-`ai_generation`、`ai_model_call`、SSE 持久化、删除流程和长期记忆均未落地。原设计保留在[数据库早期设计方案](design/database-proposal.md)，不要用它作为当前建表基准。
+`ai_generation`、`ai_model_call`、SSE 持久化和长期记忆均未落地。原设计保留在[数据库早期设计方案](design/database-proposal.md)，不要用它作为当前建表基准。

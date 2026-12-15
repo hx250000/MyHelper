@@ -50,7 +50,7 @@ public class Conversation extends BaseTimeEntity {
     @Column(name = "model_name", length = 100)
     private String modelName;
 
-    /** 仅保存软删除标记，查询过滤及删除行为由后续 Service/Repository 实现。 */
+    /** 软删除后保留会话和消息记录，业务查询不再返回该会话。 */
     @Setter
     @Column(name = "deleted", nullable = false)
     private boolean deleted = false;

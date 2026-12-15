@@ -98,6 +98,19 @@ class AiServiceLoggingTest {
     }
 
     @Test
+    void logsTitleGenerationDurationWithoutLoggingTheTitle(CapturedOutput output) {
+        String privateTitle = "private-title-not-for-logs";
+        when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(
+                new Generation(new AssistantMessage(privateTitle)))));
+
+        assertEquals(privateTitle, service.generateConversationTitle(75L, PRIVATE_QUESTION, "private-answer-not-for-logs"));
+
+        assertThat(output.getAll())
+                .containsPattern("title_generation status=success conversationId=75 model=test-model durationMs=\\d+")
+                .doesNotContain(PRIVATE_QUESTION, "private-answer-not-for-logs", privateTitle);
+    }
+
+    @Test
     void titleFailureIdentifiesTheOperationAndRemainsNonFatal(CapturedOutput output) {
         when(model.call(any(Prompt.class))).thenThrow(sdkUnavailable());
 
@@ -105,8 +118,22 @@ class AiServiceLoggingTest {
 
         assertThat(output.getAll())
                 .contains("ai_model_failure operation=title conversationId=75 model=test-model errorType=upstream_5xx httpStatus=503")
+                .containsPattern("durationMs=\\d+")
                 .contains("finishReason=null completionTokens=null")
                 .doesNotContain(PRIVATE_QUESTION, "private-answer-not-for-logs");
+    }
+
+    @Test
+    void logsDurationWhenAResponseNormalizesToAnEmptyTitle(CapturedOutput output) {
+        when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(
+                new Generation(new AssistantMessage("标题：『』")))));
+
+        assertNull(service.generateConversationTitle(79L, PRIVATE_QUESTION, "private-answer-not-for-logs"));
+
+        assertThat(output.getAll())
+                .contains("ai_model_failure operation=title conversationId=79 model=test-model errorType=invalid_response")
+                .containsPattern("durationMs=\\d+")
+                .contains("reason=blank_title");
     }
 
     @Test

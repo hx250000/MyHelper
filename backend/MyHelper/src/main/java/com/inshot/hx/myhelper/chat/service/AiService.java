@@ -89,7 +89,13 @@ public class AiService {
                 .map(String::strip).filter(line -> !line.isEmpty()).findFirst().orElse("")
                 .replaceFirst("^(?:#{1,6}\\s+)?(?:标题[:：]\\s*)?", "")
                 .replaceAll("^[\\s\"'“‘「『`*]+|[\\s\"'”’」』`*]+$", "");
-        return title.isBlank() ? null : limitCodePoints(title, MAX_TITLE_LENGTH).stripTrailing();
+        if (title.isBlank()) {
+            logModelFailure("title", conversationId, prompt, startedAt, null, "blank_title", response);
+            return null;
+        }
+        log.info("title_generation status=success conversationId={} model={} durationMs={}",
+                conversationId, titleOptions.getModel(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt));
+        return limitCodePoints(title, MAX_TITLE_LENGTH).stripTrailing();
     }
 
     private static String limitCodePoints(String text, int maxLength) {
