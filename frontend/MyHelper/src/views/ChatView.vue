@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, getConversations } from '../chatApi'
 import { getReferenceSources } from '../chatReferences'
@@ -26,6 +26,14 @@ const busy = ref(false)
 const error = ref('')
 const sidebarOpen = ref(false)
 const messagePane = ref(null)
+const composerInput = ref(null)
+const newChatButton = ref(null)
+const conversationMenu = shallowRef(null)
+const menuElement = ref(null)
+const actionDialog = ref(null)
+const conversationAction = ref(null)
+const newTitle = ref('')
+const actionError = ref('')
 
 const canChat = computed(() => Boolean(activeUserId.value))
 const currentTitle = computed(
@@ -120,13 +128,7 @@ async function openChat() {
   error.value = ''
   try {
     const data = await getConversations(savedUserId)
-    const items = [...data.conversations].sort((a, b) => b.id - a.id)
-    const latest = items[0]?.id ?? null
-    const history = latest === null ? [] : await getHistory(savedUserId, latest)
-
-    conversations.value = items
-    conversationId.value = latest
-    messages.value = history
+    conversations.value = [...data.conversations].sort((a, b) => b.id - a.id)
     username.value = data.username
     activeUserId.value = savedUserId
     sidebarOpen.value = false
@@ -139,11 +141,134 @@ async function openChat() {
 
 function startChat() {
   if (busy.value || !canChat.value) return
+  resetChat()
+}
+
+function resetChat() {
   conversationId.value = null
   messages.value = []
   draft.value = ''
   error.value = ''
   sidebarOpen.value = false
+}
+
+async function openConversationMenu(event, id) {
+  if (busy.value) return
+  const contextClick = event.type === 'contextmenu'
+  const trigger = contextClick
+    ? event.currentTarget.querySelector('.chat-conversation-options')
+    : event.currentTarget
+  if (!contextClick && conversationMenu.value?.id === id) {
+    closeConversationMenu(true)
+    return
+  }
+
+  const anchor = trigger.getBoundingClientRect()
+  const usePointer = contextClick && (event.clientX !== 0 || event.clientY !== 0)
+  const x = usePointer ? event.clientX : anchor.left
+  const y = usePointer ? event.clientY : anchor.bottom + 4
+  const menu = { id, trigger }
+  conversationMenu.value = menu
+  await nextTick()
+  if (conversationMenu.value !== menu || !menuElement.value) return
+
+  const popup = menuElement.value
+  const { clientWidth, clientHeight } = document.documentElement
+  const inset = 8
+  popup.style.left = `${Math.max(inset, Math.min(x, clientWidth - popup.offsetWidth - inset))}px`
+  popup.style.top = `${Math.max(inset, Math.min(y, clientHeight - popup.offsetHeight - inset))}px`
+  popup.querySelector('button')?.focus({ preventScroll: true })
+}
+
+function closeConversationMenu(restoreFocus = false) {
+  const menu = conversationMenu.value
+  conversationMenu.value = null
+  if (restoreFocus) menu?.trigger.focus({ preventScroll: true })
+}
+
+function dismissMenuOnOutsidePress(event) {
+  const menu = conversationMenu.value
+  if (menu && !menuElement.value?.contains(event.target) && !menu.trigger.contains(event.target)) {
+    closeConversationMenu()
+  }
+}
+
+function dismissMenuOnResize() {
+  closeConversationMenu()
+}
+
+function handleMenuKey(event) {
+  const items = [...event.currentTarget.querySelectorAll('button')]
+  const index = items.indexOf(event.target)
+  const last = items.length - 1
+  let next
+  if (event.key === 'ArrowDown') next = (index + 1) % items.length
+  else if (event.key === 'ArrowUp') next = index <= 0 ? last : index - 1
+  else if (event.key === 'Home') next = 0
+  else if (event.key === 'End') next = last
+  else return
+  event.preventDefault()
+  items[next]?.focus()
+}
+
+async function openConversationAction(kind) {
+  const menu = conversationMenu.value
+  closeConversationMenu(true)
+  const conversation = conversations.value.find(({ id }) => id === menu?.id)
+  if (!conversation || busy.value) return
+
+  conversationAction.value = { kind, conversation, returnFocus: menu.trigger }
+  newTitle.value = conversation.title || defaultTitle
+  actionError.value = ''
+  await nextTick()
+  actionDialog.value?.showModal()
+  if (kind === 'rename') actionDialog.value?.querySelector('input')?.select()
+}
+
+function cancelConversationAction() {
+  if (!busy.value) actionDialog.value?.close()
+}
+
+function finishConversationAction() {
+  const target = conversationAction.value?.returnFocus
+  conversationAction.value = null
+  target?.focus({ preventScroll: true })
+}
+
+async function submitConversationAction() {
+  const action = conversationAction.value
+  if (!action || busy.value) return
+  const { kind, conversation } = action
+  const { id } = conversation
+  const title = newTitle.value.trim()
+  actionError.value = ''
+  if (kind === 'rename' && (!title || [...title].length > 255)) {
+    actionError.value = title ? '标题不能超过 255 个字符' : '请输入会话标题'
+    return
+  }
+
+  const payload = { conversationId: id, userId: activeUserId.value }
+  busy.value = true
+  try {
+    if (kind === 'rename') {
+      conversation.title = await api('/conversation/rename', { ...payload, newName: title })
+    } else {
+      await api('/conversation/delete', payload)
+      conversations.value = conversations.value.filter((item) => item.id !== id)
+      if (conversationId.value === id) {
+        resetChat()
+        action.returnFocus = composerInput.value
+      } else {
+        action.returnFocus = newChatButton.value
+      }
+    }
+    pendingTitles.delete(id)
+    actionDialog.value?.close()
+  } catch (cause) {
+    actionError.value = `${kind === 'rename' ? '重命名' : '删除'}失败：${cause.message}`
+  } finally {
+    busy.value = false
+  }
 }
 
 async function selectChat(id) {
@@ -220,12 +345,16 @@ function handleEnter(event) {
 onMounted(() => {
   window.addEventListener('storage', checkSavedUser)
   window.addEventListener('pageshow', checkSavedUser)
+  window.addEventListener('pointerdown', dismissMenuOnOutsidePress)
+  window.addEventListener('resize', dismissMenuOnResize)
   openChat()
 })
 onUnmounted(() => {
   disposed = true
   window.removeEventListener('storage', checkSavedUser)
   window.removeEventListener('pageshow', checkSavedUser)
+  window.removeEventListener('pointerdown', dismissMenuOnOutsidePress)
+  window.removeEventListener('resize', dismissMenuOnResize)
   stopTitleRefresh()
 })
 </script>
@@ -245,7 +374,13 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <button class="chat-new" type="button" :disabled="busy || !canChat" @click="startChat">
+      <button
+        ref="newChatButton"
+        class="chat-new"
+        type="button"
+        :disabled="busy || !canChat"
+        @click="startChat"
+      >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         新对话
       </button>
@@ -259,8 +394,16 @@ onUnmounted(() => {
 
       <nav class="chat-recent" aria-label="历史会话">
         <h2>历史会话</h2>
-        <ul v-if="canChat && conversations.length" class="chat-conversations">
-          <li v-for="conversation in conversations" :key="conversation.id">
+        <ul
+          v-if="canChat && conversations.length"
+          class="chat-conversations"
+          @scroll.passive="closeConversationMenu()"
+        >
+          <li
+            v-for="conversation in conversations"
+            :key="conversation.id"
+            @contextmenu.prevent="openConversationMenu($event, conversation.id)"
+          >
             <button
               type="button"
               :aria-current="conversation.id === conversationId ? 'true' : undefined"
@@ -271,6 +414,21 @@ onUnmounted(() => {
                 <path d="M5 5.5h14v11H9l-4 3z" />
               </svg>
               <span>{{ conversation.title || defaultTitle }}</span>
+            </button>
+            <button
+              class="chat-conversation-options"
+              type="button"
+              aria-haspopup="menu"
+              :aria-expanded="conversationMenu?.id === conversation.id"
+              :aria-label="`更多操作：${conversation.title || defaultTitle}`"
+              :disabled="busy"
+              @click="openConversationMenu($event, conversation.id)"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="5" cy="12" r="1" />
+                <circle cx="12" cy="12" r="1" />
+                <circle cx="19" cy="12" r="1" />
+              </svg>
             </button>
           </li>
         </ul>
@@ -366,6 +524,7 @@ onUnmounted(() => {
         <form class="chat-composer" @submit.prevent="send">
           <textarea
             v-model="draft"
+            ref="composerInput"
             aria-label="消息"
             rows="2"
             :placeholder="canChat ? '给 MyHelper 发消息…' : '聊天未连接'"
@@ -382,6 +541,57 @@ onUnmounted(() => {
         </p>
       </div>
     </main>
+
+    <div
+      v-if="conversationMenu"
+      ref="menuElement"
+      class="chat-conversation-menu"
+      role="menu"
+      aria-label="会话操作"
+      @keydown="handleMenuKey"
+      @keydown.esc.stop.prevent="closeConversationMenu(true)"
+      @keydown.tab="closeConversationMenu(true)"
+    >
+      <button type="button" role="menuitem" tabindex="-1" @click="openConversationAction('rename')">
+        重命名
+      </button>
+      <button type="button" role="menuitem" tabindex="-1" @click="openConversationAction('delete')">
+        删除
+      </button>
+    </div>
+
+    <dialog
+      ref="actionDialog"
+      class="chat-action-dialog"
+      aria-labelledby="chat-action-title"
+      @cancel.prevent="cancelConversationAction"
+      @close="finishConversationAction"
+    >
+      <form v-if="conversationAction" @submit.prevent="submitConversationAction">
+        <h2 id="chat-action-title">
+          {{ conversationAction.kind === 'rename' ? '重命名会话' : '删除会话？' }}
+        </h2>
+        <label v-if="conversationAction.kind === 'rename'">
+          会话名称
+          <input v-model="newTitle" type="text" :disabled="busy" />
+        </label>
+        <p v-else>
+          「{{ conversationAction.conversation.title || defaultTitle }}」将从历史会话列表中移除。
+        </p>
+        <p v-if="actionError" class="chat-error" role="alert">{{ actionError }}</p>
+        <div class="chat-action-buttons">
+          <button type="button" :disabled="busy" @click="cancelConversationAction">取消</button>
+          <button
+            class="chat-action-confirm"
+            :class="{ 'chat-action-confirm--delete': conversationAction.kind === 'delete' }"
+            type="submit"
+            :disabled="busy"
+          >
+            {{ busy ? '处理中…' : conversationAction.kind === 'rename' ? '保存' : '删除' }}
+          </button>
+        </div>
+      </form>
+    </dialog>
   </div>
 </template>
 

@@ -522,8 +522,8 @@ onMounted(loadDocuments)
 
 .knowledge-button,
 .knowledge-delete {
-  min-height: 36px;
-  padding: 0.25rem 0.65rem;
+  min-height: 32px;
+  padding: 0.2rem 0.55rem;
   border: 1px solid #cbd8cd;
   border-radius: 8px;
   background: #e1ebe0;

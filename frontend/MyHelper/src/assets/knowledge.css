@@ -58,9 +58,9 @@
 }
 
 .knowledge-error button {
-  min-height: 40px;
+  min-height: 36px;
   margin-top: 0.65rem;
-  padding-inline: 0.85rem;
+  padding-inline: 0.7rem;
   border: 1px solid #cbd8cd;
   border-radius: 9px;
   background: #e1ebe0;

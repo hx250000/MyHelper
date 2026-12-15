@@ -52,8 +52,8 @@
 
 .chat-workspace :is(button, .chat-knowledge) svg {
   flex: none;
-  width: 19px;
-  height: 19px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.7;
@@ -95,7 +95,7 @@
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  min-height: 42px;
+  min-height: 38px;
   flex: none;
   border: 1px solid #cbd8cd;
   border-radius: 11px;
@@ -117,9 +117,9 @@
   flex: none;
   align-items: center;
   gap: 0.55rem;
-  min-height: 42px;
+  min-height: 38px;
   margin-top: 0.5rem;
-  padding-inline: 0.65rem;
+  padding-inline: 0.55rem;
   border: 1px solid transparent;
   border-radius: 9px;
   color: var(--accent);
@@ -162,13 +162,20 @@
   list-style: none;
 }
 
+.chat-conversations li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
 .chat-conversations button {
   display: flex;
   align-items: center;
   gap: 0.55rem;
   width: 100%;
-  min-height: 42px;
-  padding: 0.4rem 0.6rem;
+  min-height: 38px;
+  padding: 0.3rem 0.5rem;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
@@ -189,6 +196,123 @@
 .chat-conversations button:not(:disabled):hover {
   border-color: #d4dfd3;
   background: #e2eae0;
+}
+
+.chat-conversations .chat-conversation-options {
+  justify-content: center;
+  width: 32px;
+  padding: 0;
+  color: var(--muted);
+}
+
+.chat-conversation-options[aria-expanded='true'] {
+  border-color: #d4dfd3;
+  background: #e2eae0;
+}
+
+.chat-conversation-menu {
+  position: fixed;
+  z-index: 3;
+  top: 0;
+  left: 0;
+  display: grid;
+  width: min(9rem, calc(100vw - 16px));
+  padding: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 6px 18px #243c2e26;
+}
+
+.chat-conversation-menu button {
+  min-height: 32px;
+  padding-inline: 0.55rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: start;
+  font-size: 0.87rem;
+}
+
+.chat-conversation-menu button:is(:hover, :focus-visible) {
+  background: #eaf1e8;
+  outline-offset: -2px;
+}
+
+.chat-conversation-menu button:last-child {
+  color: #9f3a32;
+}
+
+.chat-action-dialog {
+  width: min(26rem, calc(100% - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--canvas);
+  color: var(--ink);
+  box-shadow: 0 12px 40px #22342d26;
+}
+
+.chat-action-dialog::backdrop {
+  background: #22342d66;
+}
+
+.chat-action-dialog form,
+.chat-action-dialog label {
+  display: grid;
+  gap: 1rem;
+}
+
+.chat-action-dialog h2 {
+  font-size: 1.08rem;
+}
+
+.chat-action-dialog label {
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.87rem;
+}
+
+.chat-action-dialog input {
+  width: 100%;
+  min-height: 42px;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #cbd8cd;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+}
+
+.chat-action-dialog p {
+  overflow-wrap: anywhere;
+}
+
+.chat-action-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.55rem;
+}
+
+.chat-action-buttons button {
+  min-height: 34px;
+  padding-inline: 0.7rem;
+  border: 1px solid #cbd8cd;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.chat-action-buttons .chat-action-confirm {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+
+.chat-action-buttons .chat-action-confirm--delete {
+  background: #9f3a32;
+}
+
+.chat-action-buttons button:disabled {
+  opacity: 0.65;
 }
 
 .chat-main {
@@ -251,9 +375,9 @@
 .chat-logout {
   display: inline-grid;
   flex: none;
-  min-height: 40px;
+  min-height: 36px;
   place-items: center;
-  padding-inline: 0.85rem;
+  padding-inline: 0.7rem;
   border: 1px solid #cbd8cd;
   border-radius: 9px;
   background: #e1ebe0;
@@ -523,8 +647,8 @@
 .chat-composer button {
   display: grid;
   flex: none;
-  width: 39px;
-  height: 39px;
+  width: 36px;
+  height: 36px;
   place-items: center;
   border: 0;
   border-radius: 11px;
@@ -599,8 +723,8 @@
   .chat-menu {
     display: grid;
     place-items: center;
-    min-height: 40px;
-    padding-inline: 0.65rem;
+    min-height: 36px;
+    padding-inline: 0.55rem;
     border: 1px solid #d8e1d6;
     border-radius: 9px;
     background: #eef2e9;

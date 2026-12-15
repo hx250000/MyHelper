@@ -139,13 +139,13 @@ onUnmounted(() => controller.abort())
 .login-form input,
 .login-form button {
   min-width: 0;
-  min-height: 44px;
   border: 1px solid #d0d9ce;
   border-radius: 9px;
   font: inherit;
 }
 
 .login-form input {
+  min-height: 44px;
   padding-inline: 0.8rem;
   background: #fafbf7;
   color: inherit;
@@ -156,6 +156,7 @@ onUnmounted(() => controller.abort())
 }
 
 .login-form button {
+  min-height: 40px;
   border-color: transparent;
   background: var(--accent);
   color: #fff;
