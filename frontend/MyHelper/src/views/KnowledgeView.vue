@@ -1,13 +1,20 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { requestApi } from '../chatApi'
 import { useKnowledgeSession } from '../useKnowledgeSession'
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024
+const route = useRoute()
+const router = useRouter()
 const { userId, leaving, signal, checkSavedUser } = useKnowledgeSession()
 const documents = ref([])
 const loading = ref(true)
 const listError = ref('')
+const activeLibrary = computed(() => (route.query.library === 'public' ? 'public' : 'personal'))
+const publicDocuments = ref(null)
+const publicLoading = ref(false)
+const publicListError = ref('')
 const actionError = ref('')
 const uploadError = ref('')
 const statusMessage = ref('')
@@ -22,6 +29,11 @@ const searchResults = ref([])
 const searchError = ref('')
 const searching = ref(false)
 let activeSearch = null
+
+const libraries = [
+  { id: 'personal', label: '个人知识库' },
+  { id: 'public', label: '公共知识库' },
+]
 
 const searchSourceLabels = new Map([
   ['public', '公共库'],
@@ -46,6 +58,58 @@ async function loadDocuments() {
   } finally {
     loading.value = false
   }
+}
+
+async function loadPublicDocuments() {
+  if (publicLoading.value || !checkSavedUser()) return
+
+  publicLoading.value = true
+  publicListError.value = ''
+  try {
+    const items = await requestApi('/knowledge/public/documents', { signal, cache: 'no-store' })
+    if (!Array.isArray(items)) throw new Error('列表响应格式不正确')
+    if (!signal.aborted) publicDocuments.value = items
+  } catch (cause) {
+    if (!signal.aborted) publicListError.value = `无法加载公共知识库文档：${cause.message}`
+  } finally {
+    publicLoading.value = false
+  }
+}
+
+function selectLibrary(id) {
+  if (!checkSavedUser() || id === activeLibrary.value) return
+  void router.replace({
+    name: 'knowledge',
+    query: { ...route.query, library: id === 'public' ? 'public' : undefined },
+  })
+}
+
+function handleLibraryKey(event) {
+  const tabs = Array.from(event.currentTarget.children)
+  const index = tabs.indexOf(event.target)
+  if (index === -1) return
+
+  let nextIndex
+  switch (event.key) {
+    case 'ArrowLeft':
+      nextIndex = (index - 1 + tabs.length) % tabs.length
+      break
+    case 'ArrowRight':
+      nextIndex = (index + 1) % tabs.length
+      break
+    case 'Home':
+      nextIndex = 0
+      break
+    case 'End':
+      nextIndex = tabs.length - 1
+      break
+    default:
+      return
+  }
+
+  event.preventDefault()
+  selectLibrary(libraries[nextIndex].id)
+  tabs[nextIndex].focus()
 }
 
 function selectFile(event) {
@@ -177,7 +241,14 @@ async function deleteDocument(filename) {
   )
 }
 
-onMounted(loadDocuments)
+watch(activeLibrary, (library) => {
+  if (library === 'public' && publicDocuments.value === null) void loadPublicDocuments()
+})
+
+onMounted(() => {
+  void loadDocuments()
+  if (activeLibrary.value === 'public') void loadPublicDocuments()
+})
 </script>
 
 <template>
@@ -196,10 +267,39 @@ onMounted(loadDocuments)
         </button>
       </header>
 
-      <section class="knowledge-library" aria-labelledby="knowledge-library-title">
+      <div
+        class="knowledge-library-tabs"
+        role="tablist"
+        aria-label="知识库"
+        @keydown="handleLibraryKey"
+      >
+        <button
+          v-for="library in libraries"
+          :id="`knowledge-${library.id}-tab`"
+          :key="library.id"
+          type="button"
+          class="knowledge-button"
+          role="tab"
+          :aria-controls="`knowledge-${library.id}-panel`"
+          :aria-selected="activeLibrary === library.id"
+          :tabindex="activeLibrary === library.id ? 0 : -1"
+          @click="selectLibrary(library.id)"
+        >
+          {{ library.label }}
+        </button>
+      </div>
+
+      <section
+        v-show="activeLibrary === 'personal'"
+        id="knowledge-personal-panel"
+        class="knowledge-library"
+        role="tabpanel"
+        aria-labelledby="knowledge-personal-tab"
+        tabindex="0"
+      >
         <header class="knowledge-library-header">
           <div>
-            <h3 id="knowledge-library-title">个人知识库</h3>
+            <h3>个人知识库</h3>
             <p>当前用户的 Markdown 文档</p>
           </div>
           <button
@@ -235,39 +335,92 @@ onMounted(loadDocuments)
           <thead>
             <tr>
               <th scope="col">文件名</th>
-              <th scope="col">切片数</th>
-              <th scope="col">操作</th>
+              <th scope="col" class="knowledge-chunk-count">切片数</th>
+              <th scope="col" class="knowledge-actions-heading">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="document in documents" :key="document.filename">
+              <td>{{ document.filename }}</td>
+              <td class="knowledge-chunk-count">{{ document.chunkCount }}</td>
               <td>
-                <RouterLink
-                  class="knowledge-document"
-                  :to="{ name: 'knowledge-preview', query: { filename: document.filename } }"
-                >
-                  {{ document.filename }}
-                </RouterLink>
-              </td>
-              <td>{{ document.chunkCount }}</td>
-              <td>
-                <button
-                  type="button"
-                  class="knowledge-delete"
-                  :aria-label="`删除 ${document.filename}`"
-                  :disabled="Boolean(pending)"
-                  @click="deleteDocument(document.filename)"
-                >
-                  {{
-                    pending?.action === '删除' && pending.filename === document.filename
-                      ? '删除中…'
-                      : '删除'
-                  }}
-                </button>
+                <div class="knowledge-row-actions">
+                  <RouterLink
+                    class="knowledge-button knowledge-preview"
+                    :aria-label="`预览 ${document.filename}`"
+                    :to="{ name: 'knowledge-preview', query: { filename: document.filename } }"
+                  >
+                    预览
+                  </RouterLink>
+                  <button
+                    type="button"
+                    class="knowledge-delete"
+                    :aria-label="`删除 ${document.filename}`"
+                    :disabled="Boolean(pending)"
+                    @click="deleteDocument(document.filename)"
+                  >
+                    {{
+                      pending?.action === '删除' && pending.filename === document.filename
+                        ? '删除中…'
+                        : '删除'
+                    }}
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
+      </section>
+
+      <section
+        v-show="activeLibrary === 'public'"
+        id="knowledge-public-panel"
+        class="knowledge-library"
+        role="tabpanel"
+        aria-labelledby="knowledge-public-tab"
+        tabindex="0"
+      >
+        <header class="knowledge-library-header">
+          <div>
+            <h3>公共知识库</h3>
+            <p>所有用户共享的文档，只读</p>
+          </div>
+        </header>
+
+        <p v-if="publicLoading" role="status">正在加载公共知识库文档…</p>
+        <div v-else-if="publicListError" class="knowledge-error">
+          <p role="alert">{{ publicListError }}</p>
+          <button type="button" @click="loadPublicDocuments">重试</button>
+        </div>
+        <template v-else-if="publicDocuments">
+          <p role="status">共 {{ publicDocuments.length }} 份文档</p>
+          <p v-if="!publicDocuments.length">公共知识库暂无文档。</p>
+          <table v-else>
+            <thead>
+              <tr>
+                <th scope="col">文件名</th>
+                <th scope="col" class="knowledge-actions-heading">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="document in publicDocuments" :key="document.filename">
+                <td>{{ document.filename }}</td>
+                <td>
+                  <RouterLink
+                    class="knowledge-button knowledge-preview"
+                    :aria-label="`预览 ${document.filename}`"
+                    :to="{
+                      name: 'knowledge-preview',
+                      query: { library: 'public', filename: document.filename },
+                    }"
+                  >
+                    预览
+                  </RouterLink>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
       </section>
 
       <dialog
@@ -404,6 +557,27 @@ onMounted(loadDocuments)
   margin: 0;
 }
 
+.knowledge-library-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.knowledge-library-tabs [role='tab'] {
+  min-height: 36px;
+  padding-inline: 0.75rem;
+}
+
+.knowledge-library-tabs [aria-selected='false'] {
+  background: #fff;
+}
+
+.knowledge-library-tabs [aria-selected='true'] {
+  border-color: #53846e;
+  font-weight: 650;
+}
+
 .knowledge-dialog {
   box-sizing: border-box;
   width: min(28rem, calc(100% - 2rem));
@@ -536,6 +710,13 @@ onMounted(loadDocuments)
   background: #fff;
 }
 
+.knowledge-preview {
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  text-decoration: none;
+}
+
 .knowledge-delete {
   background: #fff;
   color: #7d3b28;
@@ -568,8 +749,15 @@ onMounted(loadDocuments)
   white-space: nowrap;
 }
 
-.knowledge-document {
-  color: #245546;
-  text-underline-offset: 0.15em;
+.knowledge-library :is(th, td).knowledge-chunk-count {
+  text-align: center;
+}
+
+
+
+.knowledge-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 </style>

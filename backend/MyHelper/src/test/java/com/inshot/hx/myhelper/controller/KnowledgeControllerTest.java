@@ -8,7 +8,6 @@ import com.inshot.hx.myhelper.dto.response.KnowledgeIndexChunk;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
 import com.inshot.hx.myhelper.service.KnowledgeDebugExportService;
-import com.inshot.hx.myhelper.service.PersistentKnowledgeService;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
 import org.springframework.mock.web.MockMultipartFile;
@@ -63,7 +62,7 @@ class KnowledgeControllerTest {
         when(knowledge.searchFromGlobalKb("无匹配", "user-a")).thenReturn(List.of());
         var mvc = MockMvcBuilders.standaloneSetup(new KnowledgeController(knowledge,
                 mock(KnowledgeDebugExportService.class), false)).build();
-        String path = "/api/knowledge/search";
+        String path = "/api/knowledge/search/global";
 
         mvc.perform(get(path).param("query", "怎么配置？").param("userId", "user-a"))
                 .andExpect(status().isOk())
@@ -138,5 +137,31 @@ class KnowledgeControllerTest {
 
         mvc.perform(get(path).param("userId", "user-a"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void previewsPublicDocumentWithoutUserIdAndReturnsNotFoundForMissingDocument() throws Exception {
+        var knowledge = mock(InternalKnowledgeService.class);
+        String filename = "网络 & DNS+.md";
+        when(knowledge.previewPublicDocument(filename)).thenReturn(
+                List.of(new KnowledgeIndexChunk("public-point", 0L, "## 公共指南")));
+        when(knowledge.previewPublicDocument("missing.md")).thenThrow(
+                new BusinessException(ResultCode.NOT_FOUND, "该文档没有可预览的索引片段"));
+        var mvc = MockMvcBuilders.standaloneSetup(new KnowledgeController(knowledge,
+                        mock(KnowledgeDebugExportService.class), false))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        String path = "/api/knowledge/public/documents/preview";
+
+        mvc.perform(get(path).param("filename", filename))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().json("""
+                        {"code":0,"message":"操作成功","data":[
+                          {"id":"public-point","chunkIndex":0,"text":"## 公共指南"}
+                        ]}
+                        """, JsonCompareMode.STRICT));
+
+        mvc.perform(get(path).param("filename", "missing.md")).andExpect(status().isNotFound());
+        mvc.perform(get(path)).andExpect(status().isBadRequest());
     }
 }

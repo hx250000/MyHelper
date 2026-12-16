@@ -7,9 +7,9 @@ import com.inshot.hx.myhelper.dto.response.DebugSnapshot;
 import com.inshot.hx.myhelper.dto.response.KnowledgeDocumentSummary;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexChunk;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
+import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
 import com.inshot.hx.myhelper.service.KnowledgeDebugExportService;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
-import com.inshot.hx.myhelper.service.PersistentKnowledgeService;
 import org.springframework.ai.document.Document;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -71,6 +71,13 @@ public class KnowledgeController {
     public ResponseEntity<ApiResponse<List<KnowledgeIndexChunk>>> previewMyDocument(
             @RequestParam("userId") String userId, @RequestParam("filename") String filename) {
         var chunks = internalKnowledgeService.previewUserDocument(userId, filename);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(chunks));
+    }
+
+    @GetMapping("/public/documents/preview")
+    public ResponseEntity<ApiResponse<List<KnowledgeIndexChunk>>> previewPublicDocument(
+            @RequestParam("filename") String filename) {
+        var chunks = internalKnowledgeService.previewPublicDocument(filename);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(chunks));
     }
 

@@ -28,6 +28,7 @@ const router = createRouter({
       meta: { requiresUserId: true },
       props: (route) => ({
         filename: typeof route.query.filename === 'string' ? route.query.filename : '',
+        library: route.query.library === 'public' ? 'public' : 'personal',
       }),
     },
     {

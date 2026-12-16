@@ -167,31 +167,23 @@ public class InternalKnowledgeService {
         return deleteDocument(source, KnowledgeMetadata.PRIVATE, userId);
     }
 
-    public synchronized String deleteDocument(String source, String type, String owner) {
+    private synchronized String deleteDocument(String source, String type, String owner) {
         if (!StringUtils.hasText(source)) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "文件名不能为空");
         }
         String logFilename = singleLineLogValue(source);
         String logOwner = singleLineLogValue(owner);
-        List<String> ids;
+        var filters = new FilterExpressionBuilder();
         try {
-            ids = getDocumentPointIds(source, type, owner);
+            vectorStore.delete(filters.and(knowledgeScope(filters, type, owner),
+                    filters.eq(SOURCE_METADATA, source)).build());
         } catch (RuntimeException exception) {
-            log.error("knowledge_document_delete result=failed stage=lookup knowledgeType={} ownerId={} filename=\"{}\" exceptionType={}",
+            log.error("knowledge_document_delete result=failed stage=delete_chunks knowledgeType={} ownerId={} filename=\"{}\" exceptionType={}",
                     type, logOwner, logFilename, exception.getClass().getName());
             throw exception;
         }
-        if (!ids.isEmpty()) {
-            try {
-                vectorStore.delete(ids);
-            } catch (RuntimeException exception) {
-                log.error("knowledge_document_delete result=failed stage=delete_chunks knowledgeType={} ownerId={} filename=\"{}\" matchedChunkCount={} exceptionType={}",
-                        type, logOwner, logFilename, ids.size(), exception.getClass().getName());
-                throw exception;
-            }
-        }
-        log.info("knowledge_document_delete result={} knowledgeType={} ownerId={} filename=\"{}\" deletedChunkCount={}",
-                ids.isEmpty() ? "not_found" : "deleted", type, logOwner, logFilename, ids.size());
+        log.info("knowledge_document_delete result=success knowledgeType={} ownerId={} filename=\"{}\"",
+                type, logOwner, logFilename);
         return source;
     }
 
@@ -261,13 +253,13 @@ public class InternalKnowledgeService {
     }
 
     public List<Document> searchFromPublicKb(String query) {
-        return search(query, searchScope(new FilterExpressionBuilder(), KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID));
+        return search(query, knowledgeScope(new FilterExpressionBuilder(), KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID));
     }
 
     /** 仅检索指定用户的私有切片；调用方负责提供已认证的用户 ID。 */
     public List<Document> searchFromUserKb(String query, String userId) {
         userService.validateUser(userId);
-        return search(query, searchScope(new FilterExpressionBuilder(), KnowledgeMetadata.PRIVATE, userId));
+        return search(query, knowledgeScope(new FilterExpressionBuilder(), KnowledgeMetadata.PRIVATE, userId));
     }
 
     /** 一次检索对公库与指定用户的私库统一排序；用户存在校验不等于身份认证。 */
@@ -278,12 +270,12 @@ public class InternalKnowledgeService {
         userService.validateUser(userId);
         var filters = new FilterExpressionBuilder();
         return search(query, filters.or(
-                searchScope(filters, KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID),
-                searchScope(filters, KnowledgeMetadata.PRIVATE, userId)
+                knowledgeScope(filters, KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID),
+                knowledgeScope(filters, KnowledgeMetadata.PRIVATE, userId)
         ));
     }
 
-    private static Op searchScope(FilterExpressionBuilder filters, String type, String ownerId) {
+    private static Op knowledgeScope(FilterExpressionBuilder filters, String type, String ownerId) {
         return filters.and(
                 filters.eq(KnowledgeMetadata.KNOWLEDGE_TYPE, type),
                 filters.eq(KnowledgeMetadata.OWNER_ID, ownerId)
@@ -312,13 +304,21 @@ public class InternalKnowledgeService {
         return listDocuments(KnowledgeMetadata.PRIVATE, userId);
     }
 
-    public synchronized List<KnowledgeIndexChunk> previewUserDocument(String userId, String filename) {
+    public List<KnowledgeIndexChunk> previewUserDocument(String userId, String filename){
         userService.validateUser(userId);
+        return previewDocument(KnowledgeMetadata.PRIVATE, userId, filename);
+    }
+
+    public List<KnowledgeIndexChunk> previewPublicDocument(String filename){
+        return previewDocument(KnowledgeMetadata.PUBLIC, PUBLIC_OWNER_ID, filename);
+    }
+
+    public synchronized List<KnowledgeIndexChunk> previewDocument(String type, String userId, String filename) {
         if (!StringUtils.hasText(filename)) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "文件名不能为空");
         }
 
-        var filter = documentScope(KnowledgeMetadata.PRIVATE, userId)
+        var filter = documentScope(type, userId)
                 .addMust(matchKeyword(SOURCE_METADATA, filename))
                 .build();
         var request = scrollRequest(filter, List.of(contentFieldName, CHUNK_INDEX_METADATA));

@@ -3,7 +3,10 @@ import { computed, ref, watch } from 'vue'
 import { api } from '../chatApi'
 import { useKnowledgeSession } from '../useKnowledgeSession'
 
-const props = defineProps({ filename: { type: String, required: true } })
+const props = defineProps({
+  filename: { type: String, required: true },
+  library: { type: String, default: 'personal' },
+})
 const { userId, leaving, signal, checkSavedUser } = useKnowledgeSession()
 const chunks = ref([])
 const loading = ref(false)
@@ -12,8 +15,8 @@ const retries = ref(0)
 const hasLegacyChunks = computed(() => chunks.value.some(({ chunkIndex }) => chunkIndex == null))
 
 watch(
-  [() => props.filename, retries],
-  async ([filename], _, onCleanup) => {
+  [() => props.filename, () => props.library, retries],
+  async ([filename, library], _, onCleanup) => {
     if (!checkSavedUser()) return
 
     chunks.value = []
@@ -25,8 +28,14 @@ watch(
     onCleanup(() => request.abort())
     const requestSignal = AbortSignal.any([signal, request.signal])
     try {
-      const query = new URLSearchParams({ userId, filename })
-      const items = await api(`/knowledge/my/documents/preview?${query}`, undefined, requestSignal)
+      const scope = library === 'public' ? 'public' : 'my'
+      const query = new URLSearchParams({ filename })
+      if (scope === 'my') query.set('userId', userId)
+      const items = await api(
+        `/knowledge/${scope}/documents/preview?${query}`,
+        undefined,
+        requestSignal,
+      )
       if (!Array.isArray(items)) throw new Error('预览响应格式不正确')
       if (!requestSignal.aborted) chunks.value = items
     } catch (cause) {
@@ -42,8 +51,15 @@ watch(
 <template>
   <main v-if="!leaving" class="knowledge-page" aria-labelledby="knowledge-preview-title">
     <div class="knowledge-content">
-      <RouterLink class="knowledge-back" :to="{ name: 'knowledge' }">← 返回知识库</RouterLink>
-      <h1 id="knowledge-preview-title">索引预览</h1>
+      <RouterLink
+        class="knowledge-back"
+        :to="{ name: 'knowledge', query: { library: library === 'public' ? 'public' : undefined } }"
+      >
+        ← 返回知识库
+      </RouterLink>
+      <h1 id="knowledge-preview-title">
+        {{ library === 'public' ? '公共知识库 · 索引预览' : '索引预览' }}
+      </h1>
 
       <section class="knowledge-library" aria-labelledby="knowledge-preview-filename">
         <header>
