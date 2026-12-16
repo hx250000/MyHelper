@@ -2,7 +2,9 @@ package com.inshot.hx.myhelper.service;
 
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.dto.request.LoginRequest;
 import com.inshot.hx.myhelper.dto.request.RegisterRequest;
+import com.inshot.hx.myhelper.dto.response.LoginResponse;
 import com.inshot.hx.myhelper.dto.response.RegisterResponse;
 import com.inshot.hx.myhelper.entity.User;
 import com.inshot.hx.myhelper.repository.UserRepository;
@@ -81,8 +83,18 @@ public class UserService {
         }
     }
 
-    public User getUser(String userId){
-        return validateUser(userId);
+    public LoginResponse login(LoginRequest loginRequest){
+        String username = loginRequest.username().strip();
+        String password = loginRequest.password();
+        User user = userRepository.findByUsername(username);
+        if (user == null || password == null || !passwordEncoder.matches(password, user.getPasswordHash())){
+            throw new BusinessException(ResultCode.UNAUTHORIZED,"用户名或密码错误");
+        }
+        LoginResponse loginResponse = new LoginResponse(
+                user.getId(),
+                username
+        );
+        return loginResponse;
     }
 
     public User validateUser(String userId){

@@ -21,6 +21,17 @@ export async function requestApi(path, options) {
   return result.data
 }
 
+export async function loginUser(username, password, signal) {
+  const data = await api('/users/login', { username, password }, signal)
+  const userId = typeof data?.userId === 'string' ? data.userId.trim() : ''
+  if (!userId) throw new Error('登录响应缺少用户 ID')
+  return userId
+}
+
+export function registerUser(username, password, signal) {
+  return api('/users/register', { username, password }, signal)
+}
+
 export function getConversations(userId, signal) {
   const query = new URLSearchParams({ userId })
   return api(`/conversation/my?${query}`, undefined, signal)

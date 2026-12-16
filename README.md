@@ -1,8 +1,14 @@
 # MyHelper 个人助手
 
-MyHelper 是一个基于 Vue 与 Spring Boot / Spring AI 的同步聊天应用。MySQL 保存用户、会话和消息；启用 embedding 后可以检索旧问答，启用 Qdrant 知识库后可以检索公共和个人 Markdown 资料。
+MyHelper 是一个基于 Vue 与 Spring Boot / Spring AI 的个人聊天助手。MySQL 保存用户、会话和消息；启用 embedding 后可检索同一会话中的旧问答，启用 Qdrant 知识库后可检索公共和个人 Markdown 资料。
 
-当前支持后端注册、按用户 ID 进入聊天、会话与历史消息查看、同步发送、首轮回复后的后台标题生成，以及可选知识库。**没有密码登录、Token、会话删除接口、SSE 或离线演示模式**。用户 ID 不是认证凭据，当前应用仅适合本地开发或可信联调环境。
+## 当前功能
+
+- 聊天：支持同步多轮问答、历史消息和 Markdown 渲染。引用了知识库资料的助手回复可展开查看参考文件名。
+- 会话：支持新建、查看历史、重命名和删除，首轮回复完成后可自动生成标题。删除会话会将它从列表中隐藏，不会清除数据库中的历史消息。
+- 知识库（可选）：支持个人 Markdown 文档上传、同名替换、索引片段预览和删除，也可以同时搜索公共库和个人库。
+
+注册后可使用用户名和密码登录聊天。**用户 ID 不是认证凭据**：登录接口校验密码，但不建立服务端会话，聊天和知识库接口也不验证调用者身份，不应直接公开部署。聊天暂不支持 SSE 流式输出，也没有离线演示模式。
 
 ## 本地启动
 
@@ -21,7 +27,7 @@ test -e .env || cp .env.example .env
 ./mvnw spring-boot:run
 ```
 
-后端默认监听 `http://localhost:8080`。先用[注册接口](backend/MyHelper/docs/api.md#用户注册)取得用户 ID。然后从仓库根目录另开终端：
+后端默认监听 `http://localhost:8080`。从仓库根目录另开终端启动前端：
 
 ```sh
 cd frontend/MyHelper
@@ -29,7 +35,9 @@ npm install
 npm run dev
 ```
 
-Node.js 版本要求为 `^22.18.0 || >=24.12.0`。打开 Vite 显示的本地地址，输入注册的 ID 即可进入聊天。Vite 会将 `/api` 代理到 `http://localhost:8080`。
+Node.js 版本要求为 `^22.18.0 || >=24.12.0`。打开 Vite 显示的本地地址，没有账号可从登录页点击「注册账号」，注册后使用用户名和密码登录。Vite 会将 `/api` 代理到 `http://localhost:8080`。
+
+如需上传、预览或搜索文档，按 [Qdrant 知识库配置](backend/MyHelper/docs/api.md#qdrant-知识库)启用知识库及其管理接口。
 
 ## 当前目录
 
@@ -46,7 +54,7 @@ backend/MyHelper/
 │   │   ├── persistence/        # JPA 实体、转换器和 Repository
 │   │   └── config/             # 聊天模型定制与标题执行器
 │   ├── common/                 # 统一响应和异常处理
-│   └── controller/、service/、dto/、entity/、repository/、config/、tools/
+│   └── controller/、service/、dto/、entity/、repository/、config/
 │                               # 用户、知识库、公共实体基类等，仍按层组织
 ├── src/main/resources/         # application.yml、prompts/chat/
 ├── src/test/java/              # Spring 集成测试和 Mockito 单元测试

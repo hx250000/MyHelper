@@ -14,7 +14,9 @@
 
 关闭知识库时不会初始化 Qdrant；配置 embedding 后仍可语义检索历史问答。正式聊天中，公共库和个人库分别降级：一路可降级的检索错误不影响另一路，两路都失败时不附加知识库资料，仍调用聊天模型。历史语义检索出现可降级的错误时，使用最近最多 15 轮完整对话。业务 4xx、取消或中断不会被吞掉。降级只影响当前请求，不改变知识库管理接口或聊天模型的错误行为，也不会把未取得的资料列为引用。
 
-后台标题使用单独的单线程执行器，最多等待 16 个任务。模型只接收首轮问题和回复，生成上限为 256 个输出 token，保存的标题最多 40 个字符。输出仅在会话仍未改名、未删除时写入。队列满、进程重启或生成失败时保留默认标题，后续轮次不补生成，不影响正文或会话占用。页面收到 `conversationTitlePending=true` 时，最多约两分钟通过会话列表刷新标题；超出窗口才完成的标题会在重新连接或打开页面后显示。
+后台标题使用单独的单线程执行器，最多等待 16 个任务。模型只接收首轮问题和回复，生成上限为 256 个输出 token，保存的标题最多 40 个字符。写回时要求会话未删除、标题仍是默认的「新对话」，因此不会覆盖非默认的手动标题。队列满、进程重启或生成失败时保留默认标题，后续轮次不补生成，不影响正文或会话占用。页面收到 `conversationTitlePending=true` 时，最多约两分钟通过会话列表刷新标题；超出窗口才完成的标题会在重新打开页面后显示。
+
+知识库引用中实际纳入模型输入的文件名会去重后随助手回复持久化，发送结果和历史读取都可通过 `referenceSources` 展示。它不是可跳转的片段引用；后续替换或删除文档也不会改写旧回复中记录的文件名。
 
 聊天端点为 DeepSeek 官方 `api.deepseek.com` 时，共享聊天模型为正文、调试聊天和后台标题请求发送 `thinking: {"type": "disabled"}`。切换到其他供应商时不自动发送此 DeepSeek 专用字段；embedding 配置不变。
 
@@ -194,7 +196,7 @@ ai_model_failure operation=chat conversationId=75 model=gemini-4-hydrogen errorT
 
 ## 当前边界
 
-- 不改变 `/api/chat/send` 和 `/api/messages/history` 的消息字段或前端展示顺序；发送响应通过 `conversationTitlePending` 告知标题是否已入队。
+- 发送与历史读取的字段见 [API 文档](api.md#会话与消息)。发送响应通过 `conversationTitlePending` 告知标题是否已入队，不代表标题生成成功。
 - 共享同一数据库的后端实例会互斥处理同一会话，但不提供客户端请求幂等。占用没有过期时间；若进程在释放前崩溃，确认原请求已停止后需要手动将该会话的 `busy` 重置为 `false`。
 - `userId` 暂由调用方传入，会话归属检查不等于登录认证。
 
@@ -209,4 +211,8 @@ ai_model_failure operation=chat conversationId=75 model=gemini-4-hydrogen errorT
   -DVECTORSTORE_COLLECTION_NAME=test-knowledge test
 ```
 
-其中 `ChatPromptsTest` 和 `ChatContextServiceTest` 覆盖模板插值、送给模型的消息顺序、参考资料格式和检索降级；`MyHelperApplicationTests` 验证路由注册、并发占用、模型故障释放和后台标题。真实环境还可在专用会话运行 [test-send-guard.sh](../scripts/test-send-guard.sh)；它会调用真实模型并保存测试消息，先查看 `bash scripts/test-send-guard.sh --help`。
+其中 `ChatPromptsTest` 和 `ChatContextServiceTest` 覆盖模板插值、送给模型的消息顺序、参考资料格式和检索降级；`MyHelperApplicationTests` 覆盖路由注册、并发占用、模型故障释放、后台标题、手动改名与软删除。
+
+当前有两处已知的后端测试失败：删除负数会话 ID 的用例预期 HTTP 400，实际返回 404；知识库全局搜索的用例仍请求旧路径 `/api/knowledge/search`，实际接口为 `/api/knowledge/search/global`。前端使用的是新路径。
+
+真实环境还可在专用会话运行 [test-send-guard.sh](../scripts/test-send-guard.sh)；它会调用真实模型并保存测试消息，先查看 `bash scripts/test-send-guard.sh --help`。

@@ -34,6 +34,13 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: () => import('../views/LoginView.vue'),
+      meta: { guestOnly: true },
+    },
+    {
+      path: '/register',
+      name: 'register',
+      component: () => import('../views/RegisterView.vue'),
+      meta: { guestOnly: true },
     },
     {
       path: '/about',
@@ -49,7 +56,7 @@ const router = createRouter({
 router.beforeEach((to) => {
   const userId = getSavedUserId()
   if (to.meta.requiresUserId && !userId) return { name: 'login', replace: true }
-  if (to.name === 'login' && userId) return { name: 'chat', replace: true }
+  if (to.meta.guestOnly && userId) return { name: 'chat', replace: true }
 })
 
 export default router

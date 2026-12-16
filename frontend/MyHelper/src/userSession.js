@@ -1,4 +1,5 @@
-const userKey = 'myhelper.userId'
+// 旧版的 myhelper.userId 来自手动输入，不视为已通过密码校验。
+const userKey = 'myhelper.passwordLoginUserId'
 
 export function getSavedUserId() {
   return localStorage.getItem(userKey)?.trim() ?? ''

@@ -29,11 +29,11 @@ import java.util.List;
 public class KnowledgeController {
 
     private final InternalKnowledgeService internalKnowledgeService;
-//    private final PersistentKnowledgeService persistentKnowledgeService;
     private final KnowledgeDebugExportService debugExportService;
     private final boolean debugEnabled;
 
-    public KnowledgeController(InternalKnowledgeService internalKnowledgeService, PersistentKnowledgeService persistentKnowledgeService, KnowledgeDebugExportService debugExportService,
+    public KnowledgeController(InternalKnowledgeService internalKnowledgeService,
+                               KnowledgeDebugExportService debugExportService,
                                @Value("${KNOWLEDGE_DEBUG_ENABLED:false}") boolean debugEnabled) {
         this.internalKnowledgeService = internalKnowledgeService;
 //        this.persistentKnowledgeService = persistentKnowledgeService;

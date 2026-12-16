@@ -1,7 +1,9 @@
 package com.inshot.hx.myhelper.controller;
 
 import com.inshot.hx.myhelper.common.api.ApiResponse;
+import com.inshot.hx.myhelper.dto.request.LoginRequest;
 import com.inshot.hx.myhelper.dto.request.RegisterRequest;
+import com.inshot.hx.myhelper.dto.response.LoginResponse;
 import com.inshot.hx.myhelper.dto.response.RegisterResponse;
 import com.inshot.hx.myhelper.service.UserService;
 import org.springframework.http.HttpStatus;
@@ -27,5 +29,10 @@ public class UserController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<RegisterResponse> register(@RequestBody RegisterRequest request) {
         return ApiResponse.success(userService.register(request));
+    }
+
+    @PostMapping(value = "/login")
+    public ApiResponse<LoginResponse> login(@RequestBody LoginRequest loginRequest){
+        return ApiResponse.success(userService.login(loginRequest));
     }
 }

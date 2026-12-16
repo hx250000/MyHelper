@@ -1,0 +1,138 @@
+.auth-page {
+  --ink: #22342d;
+  --muted: #596960;
+  --accent: #245546;
+  display: grid;
+  min-height: 100%;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 1.25rem;
+  box-sizing: border-box;
+  background: #faf9f5;
+  color: var(--ink);
+  font:
+    15px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+}
+
+.auth-card {
+  width: min(100%, 27rem);
+  padding: clamp(1.25rem, 5vw, 2rem);
+  box-sizing: border-box;
+  border: 1px solid #e0e4dd;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 12px 36px #243c2e0b;
+}
+
+.auth-card header {
+  margin-bottom: 1.5rem;
+}
+
+.auth-card h1 {
+  margin: 0.4rem 0 0.25rem;
+  font-size: 1.65rem;
+  letter-spacing: -0.03em;
+}
+
+.auth-card header p,
+.auth-hint {
+  margin: 0;
+  color: var(--muted);
+}
+
+.auth-form,
+.auth-field {
+  display: grid;
+  gap: 1rem;
+}
+
+.auth-field {
+  gap: 0.35rem;
+}
+
+.auth-field label {
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+
+.auth-hint {
+  font-size: 0.8rem;
+}
+
+.auth-form input,
+.auth-form button {
+  min-width: 0;
+  border: 1px solid #d0d9ce;
+  border-radius: 9px;
+  font: inherit;
+}
+
+.auth-form input {
+  min-height: 44px;
+  padding-inline: 0.8rem;
+  background: #fafbf7;
+  color: inherit;
+}
+
+.auth-form input:disabled {
+  background: #f0f2ec;
+}
+
+.auth-form button {
+  min-height: 40px;
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.auth-form button:not(:disabled):hover {
+  background: #1c4539;
+}
+
+.auth-form button:disabled {
+  background: #e6ece5;
+  color: var(--muted);
+  cursor: default;
+}
+
+.auth-error,
+.auth-status {
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+
+.auth-error {
+  background: #fdf2eb;
+  color: #7d3b28;
+}
+
+.auth-status {
+  margin-bottom: 1rem;
+  background: #e6ece5;
+  color: var(--accent);
+}
+
+.auth-switch {
+  margin: 1.25rem 0 0;
+  color: var(--muted);
+  text-align: center;
+}
+
+.auth-switch a {
+  color: var(--accent);
+  font-weight: 650;
+  text-underline-offset: 0.2em;
+}
+
+.auth-page :focus-visible {
+  outline: 2px solid #53846e;
+  outline-offset: 3px;
+}

@@ -38,7 +38,7 @@ class KnowledgeControllerTest {
                 .thenReturn(new KnowledgeIndexResult(null, filename, 2));
         when(knowledge.userDeleteDocument(filename, "user-a")).thenReturn(filename);
         var mvc = MockMvcBuilders.standaloneSetup(new KnowledgeController(knowledge,
-                mock(PersistentKnowledgeService.class), mock(KnowledgeDebugExportService.class), false)).build();
+                 mock(KnowledgeDebugExportService.class), false)).build();
 
         mvc.perform(multipart("/api/knowledge/my/documents").file(file).param("userId", "user-a"))
                 .andExpect(status().isOk())
@@ -62,7 +62,7 @@ class KnowledgeControllerTest {
                 new Document("公共指南", Map.of("knowledge_type", "public", "owner_id", "public"))));
         when(knowledge.searchFromGlobalKb("无匹配", "user-a")).thenReturn(List.of());
         var mvc = MockMvcBuilders.standaloneSetup(new KnowledgeController(knowledge,
-                mock(PersistentKnowledgeService.class), mock(KnowledgeDebugExportService.class), false)).build();
+                mock(KnowledgeDebugExportService.class), false)).build();
         String path = "/api/knowledge/search";
 
         mvc.perform(get(path).param("query", "怎么配置？").param("userId", "user-a"))
@@ -91,7 +91,7 @@ class KnowledgeControllerTest {
         when(knowledge.listUserDocuments("user-a")).thenReturn(
                 List.of(new KnowledgeDocumentSummary("notes.md", 3, "user-a")));
         var mvc = MockMvcBuilders.standaloneSetup(new KnowledgeController(knowledge,
-                mock(PersistentKnowledgeService.class), mock(KnowledgeDebugExportService.class), false)).build();
+                 mock(KnowledgeDebugExportService.class), false)).build();
 
         mvc.perform(get("/api/knowledge/public/documents"))
                 .andExpect(status().isOk())
@@ -119,7 +119,7 @@ class KnowledgeControllerTest {
         when(knowledge.previewUserDocument("user-b", filename)).thenThrow(
                 new BusinessException(ResultCode.NOT_FOUND, "该文档没有可预览的索引片段"));
         var mvc = MockMvcBuilders.standaloneSetup(new KnowledgeController(knowledge,
-                        mock(PersistentKnowledgeService.class), mock(KnowledgeDebugExportService.class), false))
+                        mock(KnowledgeDebugExportService.class), false))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         String path = "/api/knowledge/my/documents/preview";
 
