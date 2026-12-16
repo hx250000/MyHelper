@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MyHelper · 本地数据查看</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font: 15px/1.55 system-ui, -apple-system, "PingFang SC", sans-serif;
+        background: #f3f6f8;
+        color: #192b36;
+        --muted: #50636f;
+        --border: #dbe3e8;
+        --accent: #17635b;
+      }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      body { margin: 0; }
+      .shell { max-width: 1280px; margin: auto; padding: 40px 24px; }
+      .eyebrow { margin: 0; color: var(--accent); font-weight: 700; }
+      h1 { margin: 8px 0; font-size: clamp(1.8rem, 5vw, 2.6rem); line-height: 1.18; }
+      h2 { margin: 0; font-size: 1.15rem; }
+      p { margin: 0; }
+      .muted, .status { color: var(--muted); }
+      a { color: var(--accent); }
+      .grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
+      main { display: grid; gap: 16px; margin-top: 24px; }
+      .panel { min-width: 0; padding: 18px; background: white; border: 1px solid var(--border); border-radius: 12px; }
+      .panel-header { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+      .endpoint { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
+      .notice, .status { margin-top: 12px; }
+      .notice { padding: 9px 12px; background: #f1f6f5; border-radius: 6px; }
+      .status[data-error] { color: #9b291f; overflow-wrap: anywhere; }
+      .filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 14px; }
+      .filters label { display: grid; gap: 4px; width: min(100%, 290px); }
+      .manual { margin-top: 12px; color: var(--muted); }
+      .manual summary { cursor: pointer; width: fit-content; }
+      button, select, input { min-height: 36px; padding: 6px 10px; border: 1px solid #b7c8cf; border-radius: 6px; background: white; color: inherit; font: inherit; }
+      button { flex-shrink: 0; cursor: pointer; }
+      button:hover:not(:disabled) { background: #eaf4f2; border-color: var(--accent); }
+      :is(button, select, a, input, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      :is(button, select, input):disabled { opacity: .55; cursor: default; }
+      .upload-form { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+      .upload-form .filters { margin: 0; }
+      .upload-form input { width: 100%; min-width: 0; }
+      .upload-form .muted { margin-top: 6px; font-size: .9rem; }
+      .upload-form .status:empty { margin-top: 0; }
+      .table-wrap { overflow: auto; margin-top: 10px; }
+      table { width: 100%; border-collapse: collapse; font-size: .93rem; text-align: left; }
+      th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+      th { color: var(--muted); background: #f4f7f8; white-space: nowrap; }
+      td { overflow-wrap: anywhere; }
+      td.when { white-space: nowrap; }
+      td.message { min-width: 16rem; white-space: pre-wrap; }
+      td:first-child:not(.message) { font-variant-numeric: tabular-nums; }
+      .row-action { min-height: 30px; padding: 3px 8px; white-space: nowrap; }
+      @media (max-width: 820px) {
+        .shell { padding: 24px 14px; }
+        .grid { grid-template-columns: 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <p class="eyebrow">MyHelper / 本地工具</p>
+        <h1>本地数据查看</h1>
+        <p class="muted">查看用户和会话消息，查看或上传公共知识库文档。仅用于本机联调。</p>
+      </header>
+      <p id="serve-help" class="notice" hidden>
+        请先在 <code>frontend/MyHelper</code> 运行 <code>npm run dev</code>，然后通过 Vite 打开
+        <a href="http://localhost:5173/local-admin.html">localhost:5173/local-admin.html</a>。
+        直接双击 HTML 无法使用项目的 <code>/api</code> 代理。
+      </p>
+      <main id="viewer" hidden>
+        <div class="grid">
+          <section class="panel" aria-labelledby="users-title">
+            <div class="panel-header">
+              <h2 id="users-title">所有用户</h2>
+              <button id="refresh-users" type="button">刷新</button>
+            </div>
+            <p class="endpoint"><code>GET /api/users/all</code></p>
+            <p id="users-status" class="status" role="status"></p>
+            <div class="table-wrap" id="users-table" hidden>
+              <table aria-labelledby="users-title">
+                <thead><tr><th scope="col">用户名</th><th scope="col">用户 ID</th><th scope="col">创建时间</th><th scope="col">操作</th></tr></thead>
+                <tbody id="users-rows"></tbody>
+              </table>
+            </div>
+          </section>
+          <section class="panel" aria-labelledby="knowledge-title">
+            <div class="panel-header">
+              <h2 id="knowledge-title">公共知识库</h2>
+              <button id="refresh-knowledge" type="button">刷新</button>
+            </div>
+            <p class="endpoint"><code>GET / POST /api/knowledge/public/documents</code></p>
+            <form id="knowledge-upload-form" class="upload-form">
+              <div class="filters">
+                <label>上传公共文档
+                  <input id="knowledge-file" type="file" accept=".md" aria-describedby="knowledge-file-hint" required>
+                </label>
+                <button id="upload-knowledge" type="submit" disabled>上传并索引</button>
+              </div>
+              <p id="knowledge-file-hint" class="muted">仅支持非空 Markdown（.md），最大 4 MB。同名上传会替换旧索引。</p>
+              <p id="knowledge-upload-status" class="status" role="status"></p>
+            </form>
+            <p id="knowledge-status" class="status" role="status"></p>
+            <div class="table-wrap" id="knowledge-table" hidden>
+              <table aria-labelledby="knowledge-title">
+                <thead><tr><th scope="col">文件名</th><th scope="col">切片数</th><th scope="col">归属</th></tr></thead>
+                <tbody id="knowledge-rows"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+        <section class="panel" aria-labelledby="messages-title">
+          <h2 id="messages-title">消息列表</h2>
+          <p class="endpoint"><code>GET /api/conversation/my</code> · <code>GET /api/messages/history</code></p>
+          <p class="notice">现有接口没有全站消息列表。请选择用户和会话；已删除的会话无法通过这些接口查看。</p>
+          <div class="filters">
+            <label>用户 <select id="message-user" disabled></select></label>
+            <label>会话 <select id="message-conversation" disabled></select></label>
+            <button id="refresh-messages" type="button" disabled>刷新消息</button>
+          </div>
+          <details class="manual">
+            <summary>手动输入已知用户 ID</summary>
+            <form id="manual-user-form" class="filters">
+              <label>用户 ID <input id="manual-user-id" type="text" required maxlength="16" autocomplete="off"></label>
+              <button type="submit">查询会话</button>
+            </form>
+          </details>
+          <p id="messages-status" class="status" role="status"></p>
+          <div class="table-wrap" id="messages-table" hidden>
+            <table aria-labelledby="messages-title">
+              <thead><tr><th scope="col">序号</th><th scope="col">角色</th><th scope="col">消息正文</th><th scope="col">状态</th><th scope="col">创建时间</th></tr></thead>
+              <tbody id="messages-rows"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script>
+      const el = (id) => document.getElementById(id)
+      const userSelect = el('message-user')
+      const conversationSelect = el('message-conversation')
+      const refreshMessages = el('refresh-messages')
+      const knownUserIds = new Set()
+      const publicDocumentsPath = '/knowledge/public/documents'
+      const knowledgeFile = el('knowledge-file')
+      let knowledgeLoading = false
+      let knowledgeUploading = false
+      let messageRequest
+
+      function getApi(path, params, signal) {
+        const query = params ? '?' + new URLSearchParams(params) : ''
+        return requestApi(path + query, { signal })
+      }
+
+      async function requestApi(path, options) {
+        const response = await fetch('/api' + path, {
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+          ...options,
+        })
+        const result = await response.json().catch(() => null)
+        if (!response.ok || result?.code !== 0) {
+          const reason = !response.ok ? `HTTP ${response.status}` : '响应格式或业务状态异常'
+          const detail = typeof result?.message === 'string' ? '：' + result.message : ''
+          const error = new Error(reason + detail)
+          error.status = response.status
+          throw error
+        }
+        return result.data
+      }
+
+      function list(data) {
+        if (!Array.isArray(data)) throw new Error('接口没有返回列表')
+        return data
+      }
+
+      function status(section, text, error = false) {
+        const target = el(section + '-status')
+        target.textContent = text
+        target.toggleAttribute('data-error', error)
+      }
+
+      function render(section, rows = []) {
+        el(section + '-rows').replaceChildren(...rows)
+        el(section + '-table').hidden = rows.length === 0
+      }
+
+      function row(...cells) {
+        const tr = document.createElement('tr')
+        for (const entry of cells) {
+          const td = tr.insertCell()
+          const [value, className] = Array.isArray(entry) ? entry : [entry, '']
+          if (className) td.className = className
+          if (value instanceof Node) td.append(value)
+          else td.textContent = value == null || value === '' ? '—' : value
+        }
+        return tr
+      }
+
+      function timestamp(value) {
+        return [value?.replace('T', ' '), 'when']
+      }
+
+      function setOptions(select, placeholder, entries = []) {
+        select.replaceChildren(new Option(placeholder, ''), ...entries)
+        select.disabled = entries.length === 0
+      }
+
+      function errorText(error) {
+        return error instanceof TypeError ? '无法连接，请确认前端代理和后端正在运行。' : error.message
+      }
+
+      async function loadUsers() {
+        const refresh = el('refresh-users')
+        refresh.disabled = true
+        status('users', '正在加载用户…')
+        try {
+          const users = list(await getApi('/users/all'))
+            .map(({ id, username, createdAt }) => ({ id, username, createdAt }))
+          const selectedId = userSelect.value
+          const options = users.map(({ id, username }) => new Option(`${username} · ${id}`, id))
+          const listedIds = new Set(users.map(({ id }) => id))
+          for (const id of knownUserIds) {
+            if (!listedIds.has(id)) options.push(new Option(id + '（手动输入）', id))
+          }
+          setOptions(userSelect, '请选择用户', options)
+          if (listedIds.has(selectedId) || knownUserIds.has(selectedId)) userSelect.value = selectedId
+          else if (selectedId) void loadConversations()
+          render('users', users.map(({ id, username, createdAt }) => {
+            const button = document.createElement('button')
+            button.type = 'button'
+            button.className = 'row-action'
+            button.textContent = '查消息'
+            button.setAttribute('aria-label', `查看 ${username} 的消息`)
+            button.addEventListener('click', () => {
+              userSelect.value = id
+              void loadConversations()
+              userSelect.focus()
+            })
+            return row(username, id, timestamp(createdAt), button)
+          }))
+          status('users', users.length ? `共 ${users.length} 个用户` : '暂无用户。')
+        } catch (error) {
+          const hint = error.status === 404 ? ' 请确认运行中的后端包含用户列表接口。' : ''
+          status('users', '用户加载失败：' + errorText(error) + hint, true)
+        } finally {
+          refresh.disabled = false
+        }
+      }
+
+      function updateKnowledgeControls() {
+        const busy = knowledgeLoading || knowledgeUploading
+        el('refresh-knowledge').disabled = busy
+        el('upload-knowledge').disabled = busy || !knowledgeFile.files.length
+        knowledgeFile.disabled = knowledgeUploading
+      }
+
+      function knowledgeError(error) {
+        const hint = error.status === 404
+          ? ' 请检查 KNOWLEDGE_ENABLED 和 KNOWLEDGE_UPLOAD_ENABLED 是否均为 true。'
+          : ''
+        return errorText(error) + hint
+      }
+
+      async function loadKnowledge() {
+        knowledgeLoading = true
+        updateKnowledgeControls()
+        status('knowledge', '正在加载公共知识库…')
+        try {
+          const documents = list(await getApi(publicDocumentsPath))
+          render('knowledge', documents.map(({ filename, chunkCount, ownerId }) => row(filename, chunkCount, ownerId)))
+          status('knowledge', documents.length ? `共 ${documents.length} 份公共文档` : '公共知识库暂无文档。')
+        } catch (error) {
+          status('knowledge', '公共知识库加载失败：' + knowledgeError(error), true)
+        } finally {
+          knowledgeLoading = false
+          updateKnowledgeControls()
+        }
+      }
+
+      async function uploadPublicDocument(event) {
+        event.preventDefault()
+        if (knowledgeLoading || knowledgeUploading) return
+        const file = knowledgeFile.files[0]
+        if (!file || !file.name.toLowerCase().endsWith('.md') || file.size === 0 || file.size > 4 * 1024 * 1024) {
+          status('knowledge-upload', '请选择不超过 4 MB 的非空 Markdown（.md）文件。', true)
+          return
+        }
+
+        knowledgeUploading = true
+        updateKnowledgeControls()
+        status('knowledge-upload', '正在检查公共库中的同名文档…')
+        let submitted = false
+        try {
+          const documents = list(await getApi(publicDocumentsPath))
+          if (documents.some(({ filename }) => filename === file.name) &&
+              !window.confirm(`公共知识库已有「${file.name}」。要上传并替换原有索引吗？`)) {
+            status('knowledge-upload', '已取消，未上传。')
+            return
+          }
+
+          const body = new FormData()
+          body.append('file', file)
+          status('knowledge-upload', '正在上传并建立索引…')
+          submitted = true
+          const result = await requestApi(publicDocumentsPath, { method: 'POST', body })
+          knowledgeFile.value = ''
+          const chunks = Number.isInteger(result?.chunkCount) ? `，已建立 ${result.chunkCount} 个切片` : ''
+          status('knowledge-upload', `「${result?.source || file.name}」上传成功${chunks}。`)
+          await loadKnowledge()
+        } catch (error) {
+          const label = submitted ? '上传失败：' : '无法检查同名文档，未上传：'
+          status('knowledge-upload', label + knowledgeError(error), true)
+        } finally {
+          knowledgeUploading = false
+          updateKnowledgeControls()
+        }
+      }
+
+      function startMessageRequest(text) {
+        messageRequest?.abort()
+        messageRequest = new AbortController()
+        refreshMessages.disabled = true
+        render('messages')
+        status('messages', text)
+        return messageRequest.signal
+      }
+
+      async function loadConversations() {
+        const userId = userSelect.value
+        const signal = startMessageRequest(userId ? '正在加载会话…' : '请选择用户。')
+        setOptions(conversationSelect, '请选择会话')
+        if (!userId) return
+        try {
+          const data = await getApi('/conversation/my', { userId }, signal)
+          if (signal.aborted) return
+          const conversations = list(data?.conversations)
+          setOptions(conversationSelect, '请选择会话', conversations.map(({ id, title }) =>
+            new Option(`${title || '新对话'} · #${id}`, id)))
+          status('messages', conversations.length ? '请选择会话。' : '此用户暂无可查看的会话。')
+        } catch (error) {
+          if (!signal.aborted) status('messages', '会话加载失败：' + errorText(error), true)
+        }
+      }
+
+      async function loadMessages() {
+        const userId = userSelect.value
+        const conversationId = conversationSelect.value
+        const signal = startMessageRequest(conversationId ? '正在加载消息…' : '请选择会话。')
+        if (!userId || !conversationId) return
+        try {
+          const data = await getApi('/messages/history', { userId, conversationId }, signal)
+          if (signal.aborted) return
+          const messages = list(data)
+          render('messages', messages.map(({ sequence, role, content, status, createdAt }) =>
+            row(sequence, role, [content, 'message'], status, timestamp(createdAt))))
+          status('messages', messages.length ? `共 ${messages.length} 条消息` : '此会话暂无消息。')
+        } catch (error) {
+          if (!signal.aborted) status('messages', '消息加载失败：' + errorText(error), true)
+        } finally {
+          if (!signal.aborted) refreshMessages.disabled = false
+        }
+      }
+
+      function selectKnownUser(event) {
+        event.preventDefault()
+        const input = el('manual-user-id')
+        const userId = input.value.trim()
+        if (!userId) {
+          status('messages', '请输入用户 ID。', true)
+          return
+        }
+        knownUserIds.add(userId)
+        if (!Array.from(userSelect.options).some(({ value }) => value === userId)) {
+          userSelect.add(new Option(userId + '（手动输入）', userId))
+        }
+        userSelect.disabled = false
+        userSelect.value = userId
+        void loadConversations()
+      }
+
+      if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+        el('serve-help').hidden = false
+      } else {
+        el('viewer').hidden = false
+        setOptions(userSelect, '请选择用户')
+        setOptions(conversationSelect, '请选择会话')
+        status('messages', '请选择用户。')
+        el('refresh-users').addEventListener('click', loadUsers)
+        el('refresh-knowledge').addEventListener('click', loadKnowledge)
+        el('knowledge-upload-form').addEventListener('submit', uploadPublicDocument)
+        knowledgeFile.addEventListener('change', () => {
+          status('knowledge-upload', '')
+          updateKnowledgeControls()
+        })
+        el('manual-user-form').addEventListener('submit', selectKnownUser)
+        userSelect.addEventListener('change', loadConversations)
+        conversationSelect.addEventListener('change', loadMessages)
+        refreshMessages.addEventListener('click', loadMessages)
+        void loadUsers()
+        void loadKnowledge()
+      }
+    </script>
+  </body>
+</html>

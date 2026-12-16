@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 
 @Slf4j
@@ -104,5 +105,9 @@ public class UserService {
         User user=userRepository.findById(userId)
                 .orElseThrow(()->new BusinessException("用户不存在！"));
         return user;
+    }
+
+    public List<User> getAllUser(){
+        return userRepository.findAll();
     }
 }
