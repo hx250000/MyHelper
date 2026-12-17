@@ -13,7 +13,7 @@ export function api(path, body, signal) {
 }
 
 export async function requestApi(path, options) {
-  const response = await fetch(`/api${path}`, options)
+  const response = await fetch(`/api${path}`, { ...options, credentials: 'same-origin' })
   const result = await response.json().catch(() => null)
   if (!response.ok || result?.code !== 0) {
     throw new Error(result?.message || `请求失败（HTTP ${response.status}）`)

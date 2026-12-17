@@ -84,19 +84,23 @@ public class UserService {
         }
     }
 
-    public LoginResponse login(LoginRequest loginRequest){
-        String username = loginRequest.username().strip();
+    public LoginResponse login(LoginRequest loginRequest) {
+        String username = loginRequest.username();
         String password = loginRequest.password();
-        User user = userRepository.findByUsername(username);
-        if (user == null || password == null || !passwordEncoder.matches(password, user.getPasswordHash())){
-            throw new BusinessException(ResultCode.UNAUTHORIZED,"用户名或密码错误");
+        if (username == null || username.isBlank() || password == null || password.isBlank()
+                || password.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED, "用户名或密码错误");
         }
-        LoginResponse loginResponse = new LoginResponse(
-                user.getId(),
-                username
-        );
-        return loginResponse;
+
+        username = username.strip();
+        User user = userRepository.findByUsername(username);
+        if (user == null || user.getPasswordHash() == null || !passwordEncoder.matches(password, user.getPasswordHash())) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED, "用户名或密码错误");
+        }
+        return new LoginResponse(user.getId(), username);
     }
+
+
 
     public User validateUser(String userId){
         if (userId==null||userId.isEmpty()){

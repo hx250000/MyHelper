@@ -10,7 +10,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 import java.util.stream.Collectors;
@@ -21,10 +23,10 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     @ExceptionHandler(BusinessException.class)
-    public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException exception) {
+    public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException exception, WebRequest request) {
         ResultCode resultCode = exception.getResultCode();
-        log.warn("业务请求失败：code={}, status={}, exceptionType={}, reason={}",
-                resultCode.code(), resultCode.httpStatus().value(), exception.getClass().getName(),
+        log.warn("业务请求失败：route={}, code={}, status={}, exceptionType={}, reason={}",
+                matchedRoute(request), resultCode.code(), resultCode.httpStatus().value(), exception.getClass().getName(),
                 resultCode == ResultCode.AI_UNAVAILABLE ? resultCode.message() : exception.getMessage());
         return ResponseEntity.status(resultCode.httpStatus())
                 .body(ApiResponse.failure(resultCode.code(), exception.getMessage()));
@@ -47,23 +49,27 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             }
         }
         if (status.is5xxServerError()) {
-            log.error("Spring MVC 请求处理异常：status={}, exceptionType={}",
-                    status.value(), exception.getClass().getName(), exception);
+            log.error("Spring MVC 请求处理异常：route={}, status={}, exceptionType={}",
+                    matchedRoute(request), status.value(), exception.getClass().getName(), exception);
         } else {
             // 不记录原始异常消息，避免 JSON 解析错误携带请求正文或校验错误携带密码。
-            log.error("exception: exception={}, request={}",exception, request);
-            log.warn("Spring MVC 请求被拒绝：status={}, exceptionType={}, reason={}",
-                    status.value(), exception.getClass().getName(), message);
+            log.warn("Spring MVC 请求被拒绝：route={}, status={}, exceptionType={}, reason={}",
+                    matchedRoute(request), status.value(), exception.getClass().getName(), messageFor(status.value()));
         }
         return super.handleExceptionInternal(exception,
                 ApiResponse.failure(status.value() * 100, message), headers, status, request);
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ApiResponse<Void>> handleUnexpectedException(Exception exception) {
-        log.error("未处理的服务异常", exception);
+    public ResponseEntity<ApiResponse<Void>> handleUnexpectedException(Exception exception, WebRequest request) {
+        log.error("未处理的服务异常：route={}", matchedRoute(request), exception);
         return ResponseEntity.status(ResultCode.INTERNAL_SERVER_ERROR.httpStatus())
                 .body(ApiResponse.failure(ResultCode.INTERNAL_SERVER_ERROR));
+    }
+
+    private static Object matchedRoute(WebRequest request) {
+        // 使用框架匹配的路径模板，而不是客户端提交的 URL 或查询参数。
+        return request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, RequestAttributes.SCOPE_REQUEST);
     }
 
     private String messageFor(int status) {

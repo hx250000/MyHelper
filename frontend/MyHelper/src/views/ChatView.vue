@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { api, getConversations } from '../chatApi'
 import { getReferenceSources } from '../chatReferences'
 import ChatMarkdown from '../components/ChatMarkdown.vue'
-import { clearSavedUserId, getSavedUserId } from '../userSession'
+import { endUserSession, getSavedUserId } from '../userSession'
 
 const router = useRouter()
 const defaultTitle = '新对话'
@@ -15,6 +15,8 @@ let titleRefreshRequest = null
 let disposed = false
 const savedUserId = getSavedUserId()
 const leaving = ref(false)
+const loggingOut = ref(false)
+const logoutError = ref('')
 const activeUserId = ref('')
 const username = ref('')
 const conversations = ref([])
@@ -110,9 +112,18 @@ function goToLogin() {
   return router.replace({ name: 'login' })
 }
 
-function logout() {
-  clearSavedUserId()
-  return goToLogin()
+async function logout() {
+  if (loggingOut.value || leaving.value) return
+
+  loggingOut.value = true
+  logoutError.value = ''
+  try {
+    if (await endUserSession()) await goToLogin()
+  } catch (cause) {
+    logoutError.value = `无法退出登录：${cause.message}，请重试。`
+  } finally {
+    loggingOut.value = false
+  }
 }
 
 function checkSavedUser() {
@@ -460,7 +471,9 @@ onUnmounted(() => {
         >
           <span>{{ canChat ? username : busy ? '正在连接' : '未连接' }}</span>
         </span>
-        <button class="chat-logout" type="button" @click="logout">退出登录</button>
+        <button class="chat-logout" type="button" :disabled="loggingOut" @click="logout">
+          {{ loggingOut ? '退出中…' : '退出登录' }}
+        </button>
       </header>
 
       <section ref="messagePane" class="chat-pane" aria-label="聊天记录">
@@ -520,6 +533,7 @@ onUnmounted(() => {
       </section>
 
       <div class="chat-footer">
+        <div v-if="logoutError" class="chat-error" role="alert">{{ logoutError }}</div>
         <div v-if="error" class="chat-error" role="alert">{{ error }}</div>
         <form class="chat-composer" @submit.prevent="send">
           <textarea

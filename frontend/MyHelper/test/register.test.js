@@ -16,6 +16,7 @@ test('posts only username and password to the registration endpoint', async (t) 
     {
       signal,
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: '小明', password: ' example password ' }),
     },

@@ -2,7 +2,7 @@
 
 本地地址默认为 `http://localhost:8080`。普通 JSON 响应采用 `{code, message, data}`，详见[统一返回格式](api-response.md)。以下列出当前已注册的业务接口。
 
-**仅用于可信开发环境。** 登录接口仅校验用户名和密码，不签发 Token 或建立服务端会话；其他接口仍不验证调用者身份，`userId` 只是数据归属参数。当前没有退出或流式回复 API，前端「退出」只清除浏览器本地记录。
+**仅用于可信开发环境。** 登录会创建服务端 Session，但聊天、知识库等业务接口暂不读取它验证调用者身份，`userId` 只是数据归属参数。当前没有流式回复 API。
 
 ## 用户注册
 
@@ -21,6 +21,14 @@ curl -i http://localhost:8080/api/users/register \
 ## 用户登录
 
 `POST /api/users/login`，请求为 `application/json`，包含 `username` 和 `password`。校验成功返回 HTTP 200，`data` 包含 `userId` 和 `username`；用户名或密码错误时返回 HTTP 401（`40100`）。
+
+成功响应通过 `Set-Cookie` 设置 `JSESSIONID`（`HttpOnly`、`SameSite=Lax`），Session ID 不出现在 JSON 中。服务端 Session 只存登录用户 ID，默认空闲超时 30 分钟；重新登录会作废当前浏览器带来的旧 Session。登录失败不创建新 Session。HTTPS 环境可设置 `SERVER_SERVLET_SESSION_COOKIE_SECURE=true` 强制 Cookie 只走 HTTPS。
+
+## 退出登录
+
+`POST /api/users/logout`，不需要请求体。浏览器在同源请求中自动带上 Session Cookie。服务端销毁当前 Session，并通过 `Set-Cookie` 使 `JSESSIONID` 立即过期。成功返回 HTTP 200，`data` 为 `null`；没有有效 Session 或重复退出也返回成功，不会创建新 Session。
+
+前端退出按钮会等接口确认成功后再清除本地 `userId` 并返回登录页；退出失败时保留当前页面并提示重试。
 
 ## 会话与消息
 
