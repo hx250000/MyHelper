@@ -29,6 +29,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 
+import static com.inshot.hx.myhelper.config.SessionAuthInterceptor.SESSION_USER_ID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -73,7 +74,9 @@ class UserLoginSessionTest {
         first.setPasswordHash(passwordHash);
         var second = new User("session-user-b", "session-user-b");
         second.setPasswordHash(passwordHash);
-        users.saveAllAndFlush(List.of(first, second, new User("session-legacy", "session-legacy")));
+        var current = new User("current-user-id", "current-user-name");
+        current.setPasswordHash(passwordHash);
+        users.saveAllAndFlush(List.of(first, second, current, new User("session-legacy", "session-legacy")));
     }
 
     @Test
@@ -118,6 +121,108 @@ class UserLoginSessionTest {
         assertEquals(400, response.statusCode());
         assertThat(output.getAll()).contains("Spring MVC 请求被拒绝：route=/api/users/login, status=400")
                 .doesNotContain("LEAK_CHECK_PASSWORD");
+    }
+
+    @Test
+    void meReturnsOnlyTheIdentityFromTheSession() throws Exception {
+        var cookie = sessionCookie(login(credentials("current-user-name"), null));
+        var response = get("/api/users/me?userId=session-user-b", cookie);
+
+        assertEquals(200, response.statusCode());
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+        assertTrue(response.headers().firstValue("Set-Cookie").isEmpty());
+        var body = json.readTree(response.body());
+        assertEquals(ResultCode.SUCCESS.code(), body.path("code").asInt());
+        var data = body.path("data");
+        assertEquals(2, data.size());
+        assertEquals("current-user-id", data.path("userId").asText());
+        assertEquals("current-user-name", data.path("username").asText());
+    }
+
+    @Test
+    void meRejectsRequestsWithoutAnActiveSession() throws Exception {
+        assertUnauthorizedWithoutNewSession(get("/api/users/me?userId=session-user-a", null));
+        var cookie = sessionCookie(login(credentials("session-user-a"), null));
+        assertLogoutSuccess(logout(cookie, "same-origin"));
+        assertUnauthorizedWithoutNewSession(get("/api/users/me", cookie));
+    }
+
+    @Test
+    void meRejectsSessionsForAccountsThatNoLongerExist() throws Exception {
+        var removedUser = new User("removed-user-id", "removed-user-name");
+        removedUser.setPasswordHash(users.findById("session-user-a").orElseThrow().getPasswordHash());
+        users.saveAndFlush(removedUser);
+        var cookie = sessionCookie(login(credentials("removed-user-name"), null));
+        users.deleteById(removedUser.getId());
+
+        assertUnauthorizedWithoutNewSession(get("/api/users/me", cookie));
+    }
+
+    @Test
+    void chatEndpointsRejectUnauthenticatedRequestsWithoutCreatingASession() throws Exception {
+        for (var uri : List.of("/api/conversation/my?userId=session-user-a",
+                "/api/messages/history?conversationId=1&userId=session-user-a")) {
+            assertUnauthorizedWithoutNewSession(get(uri, null));
+        }
+        for (var uri : List.of("/api/conversation/new", "/api/conversation/rename",
+                "/api/conversation/delete", "/api/chat/send")) {
+            assertUnauthorizedWithoutNewSession(
+                    chatPost(uri, "{\"userId\":\"session-user-a\"}", null, "same-origin", true));
+        }
+    }
+
+    @Test
+    void chatEndpointsUseTheSessionUserEvenWhenAnOldClientSendsAUserId() throws Exception {
+        var firstCookie = sessionCookie(login(credentials("session-user-a"), null));
+        var secondCookie = sessionCookie(login(credentials("session-user-b"), null));
+
+        var first = chatPost("/api/conversation/new", "{\"userId\":\"session-user-b\"}",
+                firstCookie, "same-origin", true);
+        var second = chatPost("/api/conversation/new", null, secondCookie, "same-origin", true);
+        assertEquals(201, first.statusCode());
+        assertEquals(201, second.statusCode());
+        var firstConversation = json.readTree(first.body()).path("data");
+        var secondConversation = json.readTree(second.body()).path("data");
+        var firstId = firstConversation.path("id").asLong();
+        var secondId = secondConversation.path("id").asLong();
+        assertEquals("session-user-a", firstConversation.path("userId").asText());
+        assertEquals("session-user-b", secondConversation.path("userId").asText());
+
+        var list = get("/api/conversation/my?userId=session-user-b", firstCookie);
+        assertEquals(200, list.statusCode());
+        var conversations = json.readTree(list.body()).path("data").path("conversations");
+        assertEquals(1, conversations.size());
+        assertEquals(firstId, conversations.get(0).path("id").asLong());
+
+        var historyPath = "/api/messages/history?conversationId=" + secondId + "&userId=session-user-b";
+        assertEquals(403, get(historyPath, firstCookie).statusCode());
+        var otherConversation = "\"conversationId\":%d,\"userId\":\"session-user-b\"".formatted(secondId);
+        assertEquals(403, chatPost("/api/conversation/rename", "{" + otherConversation + ",\"newName\":\"越权改名\"}",
+                firstCookie, "same-origin", true).statusCode());
+        assertEquals(403, chatPost("/api/conversation/delete", "{" + otherConversation + "}",
+                firstCookie, "same-origin", true).statusCode());
+        assertEquals(403, chatPost("/api/chat/send", "{" + otherConversation + ",\"content\":\"越权消息\"}",
+                firstCookie, "same-origin", true).statusCode());
+
+        var ownerHistory = get(historyPath, secondCookie);
+        assertEquals(200, ownerHistory.statusCode());
+        assertEquals(0, json.readTree(ownerHistory.body()).path("data").size());
+        var ownerConversations = json.readTree(get("/api/conversation/my", secondCookie).body())
+                .path("data").path("conversations");
+        assertEquals(1, ownerConversations.size());
+        assertEquals(secondConversation.path("title"), ownerConversations.get(0).path("title"));
+    }
+
+    @Test
+    void chatWritesRequireTheProtectionHeaderAndRejectCrossOriginBrowserRequests() throws Exception {
+        var cookie = sessionCookie(login(credentials("current-user-name"), null));
+        assertEquals(403, chatPost("/api/conversation/new", null, cookie, "same-origin", false).statusCode());
+        for (var fetchSite : List.of("same-site", "cross-site")) {
+            assertEquals(403, chatPost("/api/conversation/new", null, cookie, fetchSite, true).statusCode());
+        }
+        var list = get("/api/conversation/my", cookie);
+        assertEquals(200, list.statusCode());
+        assertEquals(0, json.readTree(list.body()).path("data").path("conversations").size());
     }
 
     @Test
@@ -169,6 +274,13 @@ class UserLoginSessionTest {
                 .doesNotContain("用户退出登录", cookie.substring("JSESSIONID=".length()));
     }
 
+    private void assertUnauthorizedWithoutNewSession(HttpResponse<String> response) {
+        assertEquals(401, response.statusCode());
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+        assertTrue(response.headers().firstValue("Set-Cookie").isEmpty());
+        assertEquals(ResultCode.UNAUTHORIZED.code(), json.readTree(response.body()).path("code").asInt());
+    }
+
     private void assertLogoutSuccess(HttpResponse<String> response) {
         assertEquals(200, response.statusCode());
         assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
@@ -199,8 +311,21 @@ class UserLoginSessionTest {
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    private HttpResponse<String> chatPost(String path, String body, String cookie, String fetchSite,
+                                          boolean protectionHeader) throws Exception {
+        var request = request(path, cookie).header("Sec-Fetch-Site", fetchSite);
+        if (protectionHeader) request.header("X-Requested-With", "XMLHttpRequest");
+        if (body != null) request.header("Content-Type", "application/json");
+        request.POST(body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     private HttpResponse<String> probe(String cookie) throws Exception {
-        return client.send(request("/test/login-session", cookie).GET().build(), HttpResponse.BodyHandlers.ofString());
+        return get("/test/login-session", cookie);
+    }
+
+    private HttpResponse<String> get(String path, String cookie) throws Exception {
+        return client.send(request(path, cookie).GET().build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpRequest.Builder request(String path, String cookie) {
@@ -226,7 +351,7 @@ class UserLoginSessionTest {
         @GetMapping("/test/login-session")
         ResponseEntity<String> probe(HttpServletRequest request) {
             var session = request.getSession(false);
-            if (session != null && session.getAttribute(UserController.SESSION_USER_ID) instanceof String userId) {
+            if (session != null && session.getAttribute(SESSION_USER_ID) instanceof String userId) {
                 return ResponseEntity.ok(userId);
             }
             return ResponseEntity.status(401).build();

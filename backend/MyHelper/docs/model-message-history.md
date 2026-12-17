@@ -6,7 +6,7 @@
 
 ## 发送消息链路
 
-1. 聊天页向 `POST /api/chat/send` 提交 `userId`、`conversationId`、`content`，由 `ChatController` 转给 `ChatService`。
+1. 聊天页向 `POST /api/chat/send` 提交 `conversationId`、`content`；会话拦截器先从 Session 取得 `userId` 并校验写请求保护头，再由 `ChatController` 把服务端身份和请求内容传给 `ChatService`。
 2. `ChatService` 检查会话 ID，再由 `ConversationService` 校验会话归属并在短事务内原子地将 `conversation.busy` 设为 `true`；同一会话已在生成回复时返回 `409`。问题内容和输入 Token 预算校验通过后，`MessageService` 在另一个短事务中锁定会话行、分配消息序号并保存本轮问题。
 3. `ChatContextService` 以问题的序号为独占截止点，读取同会话已完成的问答。有 embedding 时最多读取 50 轮，最近 1 轮作为对话消息，其余轮次参与语义检索；没有 embedding 时取最近 15 轮作为对话历史候选。知识库开启时，用当前问题分别检索 Qdrant 公共库和该用户的个人库，合并结果后交给 `AiService`，个人片段排在公共片段之前。MySQL 知识库不参与这条聊天链路。
 4. `AiService` 把近期问答、语义命中的旧问答、知识片段和当前问题按预算组织成 Prompt，在数据库事务外同步调用模型。旧问答的语义命中是参考资料，不作为新的对话轮次。
@@ -198,7 +198,7 @@ ai_model_failure operation=chat conversationId=75 model=gemini-4-hydrogen errorT
 
 - 发送与历史读取的字段见 [API 文档](api.md#会话与消息)。发送响应通过 `conversationTitlePending` 告知标题是否已入队，不代表标题生成成功。
 - 共享同一数据库的后端实例会互斥处理同一会话，但不提供客户端请求幂等。占用没有过期时间；若进程在释放前崩溃，确认原请求已停止后需要手动将该会话的 `busy` 重置为 `false`。
-- `userId` 暂由调用方传入，会话归属检查不等于登录认证。
+- 会话、消息历史和正式聊天的 `userId` 由 Session 提供；会话归属在服务层独立校验。
 
 ## 验证
 
@@ -213,6 +213,6 @@ ai_model_failure operation=chat conversationId=75 model=gemini-4-hydrogen errorT
 
 其中 `ChatPromptsTest` 和 `ChatContextServiceTest` 覆盖模板插值、送给模型的消息顺序、参考资料格式和检索降级；`MyHelperApplicationTests` 覆盖路由注册、并发占用、模型故障释放、后台标题、手动改名与软删除。
 
-当前有两处已知的后端测试失败：删除负数会话 ID 的用例预期 HTTP 400，实际返回 404；知识库全局搜索的用例仍请求旧路径 `/api/knowledge/search`，实际接口为 `/api/knowledge/search/global`。前端使用的是新路径。
+`UserLoginSessionTest` 使用真实 HTTP 验证 Session 及会话隔离。当前 `AiServiceLoggingTest` 中禁止输出完整提示词的用例仍会失败，因为 `AiService` 保留了完整 Prompt 的日志。
 
 真实环境还可在专用会话运行 [test-send-guard.sh](../scripts/test-send-guard.sh)；它会调用真实模型并保存测试消息，先查看 `bash scripts/test-send-guard.sh --help`。

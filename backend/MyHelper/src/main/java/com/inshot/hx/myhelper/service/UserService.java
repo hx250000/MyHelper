@@ -4,6 +4,7 @@ import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.dto.request.LoginRequest;
 import com.inshot.hx.myhelper.dto.request.RegisterRequest;
+import com.inshot.hx.myhelper.dto.response.CurrentUserResponse;
 import com.inshot.hx.myhelper.dto.response.LoginResponse;
 import com.inshot.hx.myhelper.dto.response.RegisterResponse;
 import com.inshot.hx.myhelper.entity.User;
@@ -100,6 +101,11 @@ public class UserService {
         return new LoginResponse(user.getId(), username);
     }
 
+    public CurrentUserResponse getCurrentUser(String userId) {
+        return userRepository.findById(userId)
+                .map(user -> new CurrentUserResponse(user.getId(), user.getUsername()))
+                .orElseThrow(() -> new BusinessException(ResultCode.UNAUTHORIZED));
+    }
 
 
     public User validateUser(String userId){

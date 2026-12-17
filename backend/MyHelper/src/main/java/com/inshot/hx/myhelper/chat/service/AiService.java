@@ -135,7 +135,7 @@ public class AiService {
                 Math.max(0, current.tokens() - questionTokens - current.historyTokens()),
                 history.size(), selectedHistory.messages().size(), historyReferences.size(),
                 current.includedHistory(), knowledge.size(), current.includedChunks());
-        log.info("prompt={}",messages);
+//        log.info("prompt={}",messages);
         var response = callModel(conversationId, new Prompt(messages), estimates);
         return new ChatResult(response, current.references());
     }

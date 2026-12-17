@@ -2,7 +2,7 @@ package com.inshot.hx.myhelper.chat.service;
 
 import com.inshot.hx.myhelper.chat.api.dto.KnowledgeReference;
 import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
-import com.inshot.hx.myhelper.chat.api.dto.SendMessageRequest;
+import com.inshot.hx.myhelper.chat.service.ChatService.SendMessageCommand;
 import com.inshot.hx.myhelper.chat.persistence.MessageStatus;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
@@ -70,7 +70,7 @@ class ChatContextServiceTest {
         when(messages.getModelHistory(USER_ID, CONVERSATION_ID, 1L, 50L)).thenReturn(previous);
         when(history.search(previous.subList(0, 2), QUESTION)).thenReturn(List.of(new Document("早先讨论过 DNS")));
 
-        var response = chat().sendMessage(new SendMessageRequest(USER_ID, CONVERSATION_ID, QUESTION));
+        var response = chat().sendMessage(new SendMessageCommand(USER_ID, CONVERSATION_ID, QUESTION));
 
         verify(knowledge).searchFromPublicKb(QUESTION);
         verify(knowledge).searchFromUserKb(QUESTION, USER_ID);
@@ -120,7 +120,7 @@ class ChatContextServiceTest {
             when(knowledge.searchFromUserKb(QUESTION, USER_ID)).thenThrow(new IllegalStateException("Qdrant unavailable"));
         }
 
-        var response = chat().sendMessage(new SendMessageRequest(USER_ID, CONVERSATION_ID, QUESTION));
+        var response = chat().sendMessage(new SendMessageCommand(USER_ID, CONVERSATION_ID, QUESTION));
 
         String text = sentPrompt().getInstructions().getLast().getText();
         var reference = publicSearchFails ? new KnowledgeReference("personal.md", "我的配置")
@@ -145,7 +145,7 @@ class ChatContextServiceTest {
         when(messages.getModelHistory(USER_ID, CONVERSATION_ID, 1L, 50L)).thenReturn(previous);
         when(history.search(previous.subList(0, 30), QUESTION)).thenThrow(unavailable);
 
-        var response = chat().sendMessage(new SendMessageRequest(USER_ID, CONVERSATION_ID, QUESTION));
+        var response = chat().sendMessage(new SendMessageCommand(USER_ID, CONVERSATION_ID, QUESTION));
 
         var prompt = sentPrompt().getInstructions();
         assertEquals(32, prompt.size()); // 系统消息 + 最近 15 轮 + 当前问题

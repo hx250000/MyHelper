@@ -18,6 +18,7 @@ import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static com.inshot.hx.myhelper.config.SessionAuthInterceptor.SESSION_USER_ID;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -100,10 +102,13 @@ class KnowledgeEnabledApplicationTests {
         when(model.call(any(Prompt.class)))
                 .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("配置说明")))));
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
+        var session = new MockHttpSession();
+        session.setAttribute(SESSION_USER_ID, userId);
 
-        mvc.perform(post("/api/chat/send").contentType(MediaType.APPLICATION_JSON).content("""
-                        {"userId":"%s","conversationId":%d,"content":"%s"}
-                        """.formatted(userId, conversationId, question)))
+        mvc.perform(post("/api/chat/send").session(session).header("X-Requested-With", "XMLHttpRequest")
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"conversationId":%d,"content":"%s"}
+                        """.formatted(conversationId, question)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.userMessage.referenceSources").isEmpty())
                 .andExpect(jsonPath("$.data.assistantMessage.referenceSources.length()").value(2))
@@ -112,7 +117,7 @@ class KnowledgeEnabledApplicationTests {
                 .andExpect(jsonPath("$.data.references.length()").value(3))
                 .andExpect(jsonPath("$.data.references[0].sectionTitle").value("首选设置"));
 
-        mvc.perform(get("/api/messages/history").param("userId", userId)
+        mvc.perform(get("/api/messages/history").session(session)
                         .param("conversationId", Long.toString(conversationId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].referenceSources").isEmpty())

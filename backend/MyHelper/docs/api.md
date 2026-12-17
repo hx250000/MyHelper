@@ -2,7 +2,7 @@
 
 本地地址默认为 `http://localhost:8080`。普通 JSON 响应采用 `{code, message, data}`，详见[统一返回格式](api-response.md)。以下列出当前已注册的业务接口。
 
-**仅用于可信开发环境。** 登录会创建服务端 Session，但聊天、知识库等业务接口暂不读取它验证调用者身份，`userId` 只是数据归属参数。当前没有流式回复 API。
+**仅用于可信开发环境。** 会话、消息历史和正式聊天接口使用服务端 Session 鉴权；知识库管理和模型调试等其他接口还未接入。当前没有流式回复 API。
 
 ## 用户注册
 
@@ -24,6 +24,10 @@ curl -i http://localhost:8080/api/users/register \
 
 成功响应通过 `Set-Cookie` 设置 `JSESSIONID`（`HttpOnly`、`SameSite=Lax`），Session ID 不出现在 JSON 中。服务端 Session 只存登录用户 ID，默认空闲超时 30 分钟；重新登录会作废当前浏览器带来的旧 Session。登录失败不创建新 Session。HTTPS 环境可设置 `SERVER_SERVLET_SESSION_COOKIE_SECURE=true` 强制 Cookie 只走 HTTPS。
 
+## 当前登录用户
+
+`GET /api/users/me`，不需要参数或请求体。服务端只根据 `JSESSIONID` 对应的 Session 识别用户。成功返回 HTTP 200，`data` 仅包含 `userId` 和 `username`；没有有效 Session 或对应账号已不存在时返回 HTTP 401（`40100`），不会创建新 Session。响应不缓存（`Cache-Control: no-store`）。
+
 ## 退出登录
 
 `POST /api/users/logout`，不需要请求体。浏览器在同源请求中自动带上 Session Cookie。服务端销毁当前 Session，并通过 `Set-Cookie` 使 `JSESSIONID` 立即过期。成功返回 HTTP 200，`data` 为 `null`；没有有效 Session 或重复退出也返回成功，不会创建新 Session。
@@ -32,23 +36,25 @@ curl -i http://localhost:8080/api/users/register \
 
 ## 会话与消息
 
+下表前六个接口只从 Session 识别用户，不读取客户端传入的 `userId`。没有有效 Session 返回 `401`；已登录但不是会话所有者返回 `403`。四个写接口需要 `X-Requested-With: XMLHttpRequest`，同时拒绝浏览器标记为非同源的请求。请保持同源部署，不要为这些路由开放跨源凭据和此请求头。`/api/ai/chat/nomemory` 不在本批鉴权范围内。
+
 | 方法与路径 | 请求 | 成功响应中的 `data` |
 | --- | --- | --- |
-| `POST /api/conversation/new` | JSON：`userId` | HTTP 201；会话对象 |
-| `POST /api/conversation/rename` | JSON：`conversationId`、`userId`、`newName` | 去除首尾空白后的标题字符串 |
-| `POST /api/conversation/delete` | JSON：`conversationId`、`userId` | `{conversationId, userId, title, modelName}` |
-| `GET /api/conversation/my` | 查询参数：`userId` | `{username, conversations}` |
-| `GET /api/messages/history` | 查询参数：`userId`、`conversationId` | 消息数组，按会话内 `sequence` 递增 |
-| `POST /api/chat/send` | JSON：`userId`、`conversationId`、`content` | `{userMessage, assistantMessage, references, conversationTitle, conversationTitlePending}` |
+| `POST /api/conversation/new` | 无需请求体 | HTTP 201；会话对象 |
+| `POST /api/conversation/rename` | JSON：`conversationId`、`newName` | 去除首尾空白后的标题字符串 |
+| `POST /api/conversation/delete` | JSON：`conversationId` | `{conversationId, userId, title, modelName}` |
+| `GET /api/conversation/my` | 无需参数 | `{username, conversations}` |
+| `GET /api/messages/history` | 查询参数：`conversationId` | 消息数组，按会话内 `sequence` 递增 |
+| `POST /api/chat/send` | JSON：`conversationId`、`content` | `{userMessage, assistantMessage, references, conversationTitle, conversationTitlePending}` |
 | `POST /api/ai/chat/nomemory` | JSON：`message` | `{reply, id, model, finishReason, usage}`；不查会话、不保存消息 |
 
-会话对象包含 `id`、`userId`、`title`、`modelName`、`createdAt`、`updatedAt`。创建时只使用 `userId`；请求 DTO 虽有 `title`、`modelName`，当前服务不会应用它们。初始标题为「新对话」，`modelName` 为 `null`，实际聊天模型来自后端配置。会话列表接口未显式排序，前端按 `id` 降序展示。
+会话对象包含 `id`、`userId`、`title`、`modelName`、`createdAt`、`updatedAt`。新会话归登录用户所有，初始标题为「新对话」，`modelName` 为 `null`，实际聊天模型来自后端配置。会话列表接口未显式排序，前端按 `id` 降序展示。
 
-手动改名时，`newName` 去掉首尾空白后须为 1～255 个 Unicode 字符，否则返回 HTTP 400。会话不存在或已删除时返回 HTTP 404；请求中的 `userId` 与会话所属用户不一致时返回 HTTP 403，不修改标题。后台自动标题只会写入仍使用默认标题、且尚未删除的会话。
+手动改名时，`newName` 去掉首尾空白后须为 1～255 个 Unicode 字符，否则返回 HTTP 400。会话不存在或已删除时返回 HTTP 404；登录用户不是会话所有者时返回 HTTP 403，不修改标题。后台自动标题只会写入仍使用默认标题、且尚未删除的会话。
 
 删除会话仅设置软删除标记，不移除历史消息；所有者重复删除已删除的会话仍返回 HTTP 200。目前没有恢复接口。会话列表不返回已删除项；所有者对已删除会话读取历史或发送消息时返回 HTTP 404。
 
-删除请求应使用正整数 `conversationId` 和与会话归属一致的 `userId`。请求体缺少 `conversationId` 或无法解析时返回 HTTP 400；当前负数 ID 会按会话不存在处理并返回 404。会话不存在返回 404（`40400`），归属不匹配返回 403（`40300`），正在处理消息返回 409（`40900`），可等本轮结束后重试。这里的归属校验不等同于鉴权。
+删除请求应使用正整数 `conversationId`，缺少或不合法时返回 HTTP 400。会话不存在返回 404（`40400`），归属不匹配返回 403（`40300`），正在处理消息返回 409（`40900`），可等本轮结束后重试。
 
 消息对象包含 `id`、`conversationId`、`role`、`content`、`sequence`、`status`、`modelName`、`tokenCount`、`createdAt`、`updatedAt`、`referenceSources`。时间字段是服务端 `LocalDateTime`，不包含时区。
 
@@ -57,26 +63,37 @@ curl -i http://localhost:8080/api/users/register \
 发送结果原有的顶层 `references` 保持不变，每项为 `{source, sectionTitle}`；无引用时是空数组。兼容字段 `conversationTitle` 当前为 `null`；`conversationTitlePending=true` 表示标题已提交到后台，不保证生成成功。读取新标题使用会话列表。
 
 ```sh
-# 将以下用户 ID 换为注册响应中的 data.id。
-curl -i http://localhost:8080/api/conversation/new \
+# 用本地测试账号登录，将 Cookie 保存到临时文件（不要共享或提交）。
+cookie_jar=$(mktemp)
+curl -sS -c "$cookie_jar" http://localhost:8080/api/users/login \
   -H 'Content-Type: application/json' \
-  -d '{"userId":"aB3dE5fG7hI9jK1m"}'
+  -d '{"username":"xiaoming","password":"example-pass123"}'
+
+curl -i -b "$cookie_jar" http://localhost:8080/api/conversation/my
+curl -i -b "$cookie_jar" -X POST http://localhost:8080/api/conversation/new \
+  -H 'X-Requested-With: XMLHttpRequest'
 
 # 将 conversationId 换为创建会话响应中的 data.id。
-curl -i http://localhost:8080/api/chat/send \
+curl -i -b "$cookie_jar" http://localhost:8080/api/chat/send \
+  -H 'X-Requested-With: XMLHttpRequest' \
   -H 'Content-Type: application/json' \
-  -d '{"userId":"aB3dE5fG7hI9jK1m","conversationId":1,"content":"你好，请介绍一下你自己"}'
+  -d '{"conversationId":1,"content":"你好，请介绍一下你自己"}'
 
-curl -i 'http://localhost:8080/api/messages/history?userId=aB3dE5fG7hI9jK1m&conversationId=1'
+curl -i -b "$cookie_jar" 'http://localhost:8080/api/messages/history?conversationId=1'
 
-curl -i http://localhost:8080/api/conversation/rename \
+curl -i -b "$cookie_jar" http://localhost:8080/api/conversation/rename \
+  -H 'X-Requested-With: XMLHttpRequest' \
   -H 'Content-Type: application/json' \
-  -d '{"userId":"aB3dE5fG7hI9jK1m","conversationId":1,"newName":"联调会话"}'
+  -d '{"conversationId":1,"newName":"联调会话"}'
 
 # 只对无需保留在列表中的测试会话执行软删除。
-curl -i http://localhost:8080/api/conversation/delete \
+curl -i -b "$cookie_jar" http://localhost:8080/api/conversation/delete \
+  -H 'X-Requested-With: XMLHttpRequest' \
   -H 'Content-Type: application/json' \
-  -d '{"userId":"aB3dE5fG7hI9jK1m","conversationId":1}'
+  -d '{"conversationId":1}'
+
+# 用完退出，之后可清理临时 Cookie 文件。
+curl -i -b "$cookie_jar" -c "$cookie_jar" -X POST http://localhost:8080/api/users/logout
 ```
 
 聊天是同步请求。同一会话已有请求处理中时返回 HTTP 409；归属不匹配为 403；消息已保存后上游模型失败通常返回 502，历史中可能已存在本轮问题，重试前先查询。无会话调试接口也受问题长度与输入预算限制；`usage` 若存在，含 `promptTokens`、`completionTokens`、`totalTokens`。完整行为见[模型上下文与发送链路](model-message-history.md)。

@@ -2,7 +2,6 @@ package com.inshot.hx.myhelper.chat.service;
 
 import com.inshot.hx.myhelper.chat.api.dto.ConversationListResponse;
 import com.inshot.hx.myhelper.chat.api.dto.ConversationResponse;
-import com.inshot.hx.myhelper.chat.api.dto.CreateConversationRequest;
 import com.inshot.hx.myhelper.chat.api.dto.DeleteConversationResponse;
 import com.inshot.hx.myhelper.chat.persistence.Conversation;
 import com.inshot.hx.myhelper.chat.persistence.ConversationRepository;
@@ -58,27 +57,16 @@ public class ConversationService {
     }
 
     @Transactional
-    public ConversationResponse createConversation(CreateConversationRequest request) {
-        if (request == null || request.getUserId() == null || request.getUserId().isBlank()) {
-            log.warn("创建会话失败：请求对象为 null 或用户 ID 为空、空白，requestPresent={}", request != null);
-            throw new BusinessException(ResultCode.BAD_REQUEST, "用户 ID 不能为空");
-        }
-        String userId = request.getUserId().strip();
-        // String modelName = normalizeOptionalText(request.getModelName(), 100, "模型名称");
-
-        // 暂未接入登录：显式传入已存在的用户 ID，不创建占位用户，也不接受客户端实体。
-  
+    public ConversationResponse createConversation(String userId) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> {
                     log.warn("创建会话失败：用户不存在，userId={}", userId);
                     return new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
                 });
-        Conversation conversation = new Conversation(user);
-        log.info("用户{}创建新会话{}", userId, conversation.getId());
-        // conversation.setModelName(modelName);
-
         // 在事务内刷新并转换 DTO，确保 ID 和审计时间已生成，不暴露关联 User。
-        return ConversationResponse.from(conversationRepository.saveAndFlush(conversation));
+        var conversation = conversationRepository.saveAndFlush(new Conversation(user));
+        log.info("用户{}创建新会话{}", userId, conversation.getId());
+        return ConversationResponse.from(conversation);
     }
     
     @Transactional(readOnly = true)

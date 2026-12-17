@@ -5,6 +5,7 @@ import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.dto.request.LoginRequest;
 import com.inshot.hx.myhelper.dto.request.RegisterRequest;
+import com.inshot.hx.myhelper.dto.response.CurrentUserResponse;
 import com.inshot.hx.myhelper.dto.response.LoginResponse;
 import com.inshot.hx.myhelper.dto.response.RegisterResponse;
 import com.inshot.hx.myhelper.entity.User;
@@ -14,6 +15,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -21,12 +23,12 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+import static com.inshot.hx.myhelper.config.SessionAuthInterceptor.SESSION_USER_ID;
+
 @RestController
 @RequestMapping("/api/users")
 @Slf4j
 public class UserController {
-
-    static final String SESSION_USER_ID = "userId";
 
     private final UserService userService;
 
@@ -56,6 +58,17 @@ public class UserController {
         log.info("用户登录成功：userId={}, replacedSession={}", user.userId(), previousSession != null);
 
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(user));
+    }
+
+    @GetMapping(value = "/me", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResponse<CurrentUserResponse> me(
+            @SessionAttribute(name = SESSION_USER_ID, required = false) String userId,
+            HttpServletResponse response) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
+        if (userId == null || userId.isBlank()) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+        return ApiResponse.success(userService.getCurrentUser(userId));
     }
 
     @PostMapping(value = "/logout", produces = MediaType.APPLICATION_JSON_VALUE)

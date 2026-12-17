@@ -4,12 +4,13 @@ set -euo pipefail
 
 usage() {
   cat <<'HELP'
-用法：bash test-send-guard.sh USER_ID CONVERSATION_ID [BASE_URL]
+用法：bash test-send-guard.sh COOKIE_JAR CONVERSATION_ID [BASE_URL]
 
 示例：
-  bash test-send-guard.sh 实际用户ID 10 http://localhost:8080
+  bash test-send-guard.sh /path/to/login.cookies 10 http://localhost:8080
 
-前提：后端已启动并配置真实模型；用户、会话已存在且归属匹配。
+前提：后端已启动并配置真实模型；使用登录时由 curl -c 保存的 Cookie 文件，且会话属于该账号。
+Cookie 文件包含登录凭据，请勿提交或分享。
 依赖：bash、curl、jq。BASE_URL 默认 http://localhost:8080，不含 /api。
 可选环境变量：REQUEST_TIMEOUT=180（每次发送请求的超时秒数）。
 
@@ -34,13 +35,13 @@ if [[ $# -lt 2 || $# -gt 3 ]]; then
   exit 1
 fi
 
-user_id=$1
+cookie_jar=$1
 conversation_id=$2
 base_url=${3:-http://localhost:8080}
 base_url=${base_url%/}
 request_timeout=${REQUEST_TIMEOUT:-180}
-if [[ -z "$user_id" || ! "$conversation_id" =~ ^[1-9][0-9]*$ ]]; then
-  printf '[FAIL] 请提供非空用户 ID 和正整数会话 ID。\n' >&2
+if [[ ! -f "$cookie_jar" || ! -r "$cookie_jar" || ! -s "$cookie_jar" || ! "$conversation_id" =~ ^[1-9][0-9]*$ ]]; then
+  printf '[FAIL] 请提供可读的非空登录 Cookie 文件和正整数会话 ID。\n' >&2
   exit 1
 fi
 if [[ ! "$request_timeout" =~ ^[1-9][0-9]*$ ]]; then
@@ -83,14 +84,15 @@ show_body() {
 }
 
 payload() {
-  jq -cn --arg user "$user_id" --argjson conversation "$conversation_id" \
+  jq -cn --argjson conversation "$conversation_id" \
     --arg content "$1" \
-    '{userId: $user, conversationId: $conversation, content: $content}'
+    '{conversationId: $conversation, content: $content}'
 }
 
 post_message() {
   if ! http_status=$(curl --silent --show-error --connect-timeout 5 \
     --max-time "$request_timeout" --output "$2" --write-out '%{http_code}' \
+    --cookie "$cookie_jar" --header 'X-Requested-With: XMLHttpRequest' \
     --header 'Content-Type: application/json' --data "$1" \
     "$base_url/api/chat/send" 2>"$tmp_dir/curl.err"); then
     cat "$tmp_dir/curl.err" >&2
@@ -100,7 +102,7 @@ post_message() {
 
 fetch_history() {
   if ! history_status=$(curl --silent --show-error --connect-timeout 3 \
-    --max-time 5 --get --data-urlencode "userId=$user_id" \
+    --max-time 5 --cookie "$cookie_jar" --get \
     --data-urlencode "conversationId=$conversation_id" \
     --output "$tmp_dir/history.json" --write-out '%{http_code}' \
     "$base_url/api/messages/history" 2>"$tmp_dir/curl.err"); then
@@ -110,7 +112,7 @@ fetch_history() {
   if [[ "$history_status" != 200 ]] || ! jq -e \
     '.code == 0 and (.data | type == "array")' "$tmp_dir/history.json" >/dev/null; then
     show_body "$tmp_dir/history.json"
-    fail "历史查询失败（HTTP ${history_status}），请检查用户、会话及服务地址。"
+    fail "历史查询失败（HTTP ${history_status}），请检查登录 Cookie、会话及服务地址。"
   fi
 }
 
@@ -152,6 +154,7 @@ printf '[PASS] 空白消息被拒绝。\n'
 printf '[INFO] 启动请求 A，等待用户消息入库后发送并发请求 B。\n'
 curl --silent --show-error --connect-timeout 5 --max-time "$request_timeout" \
   --output "$tmp_dir/first.json" --write-out '%{http_code}' \
+  --cookie "$cookie_jar" --header 'X-Requested-With: XMLHttpRequest' \
   --header 'Content-Type: application/json' --data "$(payload "$first_content")" \
   "$base_url/api/chat/send" >"$tmp_dir/first.status" 2>"$tmp_dir/first.err" &
 first_pid=$!

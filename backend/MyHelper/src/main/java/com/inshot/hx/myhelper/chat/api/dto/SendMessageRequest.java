@@ -1,4 +1,4 @@
 package com.inshot.hx.myhelper.chat.api.dto;
 
-public record SendMessageRequest(String userId, Long conversationId, String content) {
+public record SendMessageRequest(Long conversationId, String content) {
 }

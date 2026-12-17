@@ -1,9 +1,9 @@
 package com.inshot.hx.myhelper;
 
-import com.inshot.hx.myhelper.chat.api.dto.SendMessageRequest;
 import com.inshot.hx.myhelper.chat.persistence.Conversation;
 import com.inshot.hx.myhelper.chat.persistence.ConversationRepository;
 import com.inshot.hx.myhelper.chat.service.ChatService;
+import com.inshot.hx.myhelper.chat.service.ChatService.SendMessageCommand;
 import com.inshot.hx.myhelper.chat.service.ConversationTitleService;
 import com.inshot.hx.myhelper.chat.service.MessageService;
 import com.inshot.hx.myhelper.common.api.ResultCode;
@@ -28,6 +28,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -41,6 +42,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static com.inshot.hx.myhelper.config.SessionAuthInterceptor.SESSION_USER_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -196,9 +198,9 @@ class MyHelperApplicationTests {
         var other = users.saveAndFlush(new User("rename-http-peer", "rename-http-peer"));
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
 
-        mvc.perform(post("/api/conversation/rename").contentType(MediaType.APPLICATION_JSON).content("""
-                {"conversationId": %d, "userId": "%s", "newName": "新标题"}
-                """.formatted(owner.conversationId(), other.getId())))
+        mvc.perform(chatPost("/api/conversation/rename", other.getId()).content("""
+                {"conversationId": %d, "newName": "新标题"}
+                """.formatted(owner.conversationId())))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(ResultCode.FORBIDDEN.code()));
 
@@ -210,23 +212,9 @@ class MyHelperApplicationTests {
         var owner = newChatRequest("delete-invalid");
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
 
-        for (String body : List.of(
-                """
-                {"userId":"delete-invalid"}
-                """,
-                """
-                {"conversationId":-1,"userId":"delete-invalid"}
-                """,
-                """
-                {"conversationId":%d}
-                """.formatted(owner.conversationId()),
-                """
-                {"conversationId":%d,"userId":" "}
-                """.formatted(owner.conversationId()),
-                """
-                {"conversationId":%d,"userId":"12345678901234567"}
-                """.formatted(owner.conversationId()))) {
-            mvc.perform(post("/api/conversation/delete").contentType(MediaType.APPLICATION_JSON).content(body))
+        for (String body : List.of("{}", "{\"conversationId\":null}", "{\"conversationId\":0}",
+                "{\"conversationId\":-1}", "{\"conversationId\":\"not-an-id\"}")) {
+            mvc.perform(chatPost("/api/conversation/delete", owner.userId()).content(body))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value(ResultCode.BAD_REQUEST.code()));
         }
@@ -256,12 +244,12 @@ class MyHelperApplicationTests {
         newChatRequest("list-other-user");
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
 
-        mvc.perform(get("/api/conversation/my").param("userId", owner.getId()))
+        mvc.perform(get("/api/conversation/my").session(sessionFor(owner.getId())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.conversations.length()").value(2));
         mvc.perform(deleteConversationRequest(removed.conversationId(), owner.getId()))
                 .andExpect(status().isOk());
-        mvc.perform(get("/api/conversation/my").param("userId", owner.getId()))
+        mvc.perform(get("/api/conversation/my").session(sessionFor(owner.getId())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.conversations.length()").value(1))
                 .andExpect(jsonPath("$.data.conversations[0].id").value(retained.getId()));
@@ -276,7 +264,7 @@ class MyHelperApplicationTests {
         var answer = messages.saveAssistantMessage(userId, conversationId, question.id(), "测试回复",
                 null, null, List.of());
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
-        var history = get("/api/messages/history").param("userId", userId)
+        var history = get("/api/messages/history").session(sessionFor(userId))
                 .param("conversationId", conversationId.toString());
 
         mvc.perform(history).andExpect(status().isOk())
@@ -398,7 +386,7 @@ class MyHelperApplicationTests {
                 assertFalse(isBusy(request));
                 assertEquals(Conversation.DEFAULT_TITLE, conversations.findById(request.conversationId()).orElseThrow().getTitle());
 
-                var nextRequest = new SendMessageRequest(request.userId(), request.conversationId(), "继续讨论");
+                var nextRequest = new SendMessageCommand(request.userId(), request.conversationId(), "继续讨论");
                 var next = sender.submit(() -> chatService.sendMessage(nextRequest)).get(5, TimeUnit.SECONDS);
                 assertEquals("测试回复", next.assistantMessage().content());
                 assertFalse(next.conversationTitlePending());
@@ -487,20 +475,31 @@ class MyHelperApplicationTests {
         assertEquals("手动修改的标题", conversations.findById(request.conversationId()).orElseThrow().getTitle());
     }
 
-    private SendMessageRequest newChatRequest(String userId) {
+    private SendMessageCommand newChatRequest(String userId) {
         var user = users.saveAndFlush(new User(userId, userId));
         var conversation = conversations.saveAndFlush(new Conversation(user));
-        return new SendMessageRequest(userId, conversation.getId(), "测试问题");
+        return new SendMessageCommand(userId, conversation.getId(), "测试问题");
     }
 
-    private boolean isBusy(SendMessageRequest request) {
+    private boolean isBusy(SendMessageCommand request) {
         return conversations.findById(request.conversationId()).orElseThrow().isBusy();
     }
 
     private static MockHttpServletRequestBuilder deleteConversationRequest(long conversationId, String userId) {
-        return post("/api/conversation/delete").contentType(MediaType.APPLICATION_JSON).content("""
-                {"conversationId":%d,"userId":"%s"}
-                """.formatted(conversationId, userId));
+        return chatPost("/api/conversation/delete", userId).content("""
+                {"conversationId":%d}
+                """.formatted(conversationId));
+    }
+
+    private static MockHttpServletRequestBuilder chatPost(String path, String userId) {
+        return post(path).session(sessionFor(userId)).header("X-Requested-With", "XMLHttpRequest")
+                .contentType(MediaType.APPLICATION_JSON);
+    }
+
+    private static MockHttpSession sessionFor(String userId) {
+        var session = new MockHttpSession();
+        session.setAttribute(SESSION_USER_ID, userId);
+        return session;
     }
 
     private ChatResponse modelReply() {
