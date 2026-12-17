@@ -1,13 +1,14 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { api } from '../chatApi'
+import { previewMyDocument } from '../knowledgeApi'
 import { useKnowledgeSession } from '../useKnowledgeSession'
 
 const props = defineProps({
   filename: { type: String, required: true },
   library: { type: String, default: 'personal' },
 })
-const { userId, leaving, signal, checkSavedUser } = useKnowledgeSession()
+const { leaving, signal, checkSavedUser, handleUnauthorized } = useKnowledgeSession()
 const chunks = ref([])
 const loading = ref(false)
 const error = ref('')
@@ -27,19 +28,21 @@ watch(
     const request = new AbortController()
     onCleanup(() => request.abort())
     const requestSignal = AbortSignal.any([signal, request.signal])
+    const publicLibrary = library === 'public'
     try {
-      const scope = library === 'public' ? 'public' : 'my'
-      const query = new URLSearchParams({ filename })
-      if (scope === 'my') query.set('userId', userId)
-      const items = await api(
-        `/knowledge/${scope}/documents/preview?${query}`,
-        undefined,
-        requestSignal,
-      )
+      const items = publicLibrary
+        ? await api(
+            `/knowledge/public/documents/preview?${new URLSearchParams({ filename })}`,
+            undefined,
+            requestSignal,
+          )
+        : await previewMyDocument(filename, requestSignal)
       if (!Array.isArray(items)) throw new Error('预览响应格式不正确')
-      if (!requestSignal.aborted) chunks.value = items
+      if (!requestSignal.aborted && (publicLibrary || checkSavedUser())) chunks.value = items
     } catch (cause) {
-      if (!requestSignal.aborted) error.value = `无法加载索引预览：${cause.message}`
+      if (!requestSignal.aborted && (publicLibrary || !handleUnauthorized(cause))) {
+        error.value = `无法加载索引预览：${cause.message}`
+      }
     } finally {
       if (!requestSignal.aborted) loading.value = false
     }

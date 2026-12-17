@@ -22,6 +22,8 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.util.List;
 
+import static com.inshot.hx.myhelper.config.SessionAuthInterceptor.AUTHENTICATED_USER_ID;
+
 @RestController
 @RequestMapping("/api/knowledge")
 @ConditionalOnProperty(prefix = "myhelper.knowledge",
@@ -53,7 +55,7 @@ public class KnowledgeController {
     @PostMapping(value = "/my/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResponse<KnowledgeIndexResult> uploadMyMarkdown(
-            @RequestParam("file") MultipartFile file, @RequestParam("userId") String userId) {
+            @RequestAttribute(AUTHENTICATED_USER_ID) String userId, @RequestParam("file") MultipartFile file) {
         return ApiResponse.success(internalKnowledgeService.userIndexMarkdown(file, userId));
     }
 
@@ -63,13 +65,14 @@ public class KnowledgeController {
     }
 
     @GetMapping("/my/documents")
-    public ApiResponse<List<KnowledgeDocumentSummary>> listMyDocuments(@RequestParam("userId") String userId) {
+    public ApiResponse<List<KnowledgeDocumentSummary>> listMyDocuments(
+            @RequestAttribute(AUTHENTICATED_USER_ID) String userId) {
         return ApiResponse.success(internalKnowledgeService.listUserDocuments(userId));
     }
 
     @GetMapping("/my/documents/preview")
     public ResponseEntity<ApiResponse<List<KnowledgeIndexChunk>>> previewMyDocument(
-            @RequestParam("userId") String userId, @RequestParam("filename") String filename) {
+            @RequestAttribute(AUTHENTICATED_USER_ID) String userId, @RequestParam("filename") String filename) {
         var chunks = internalKnowledgeService.previewUserDocument(userId, filename);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(chunks));
     }
@@ -97,13 +100,14 @@ public class KnowledgeController {
 
     //个人查询
     @GetMapping(value = "/search/my")
-    public ApiResponse<List<Document>> userSearch(@RequestParam("query")String query, @RequestParam("userId") String userId){
+    public ApiResponse<List<Document>> userSearch(
+            @RequestAttribute(AUTHENTICATED_USER_ID) String userId, @RequestParam("query") String query) {
         return ApiResponse.success(internalKnowledgeService.searchFromUserKb(query, userId));
     }
 
     @GetMapping("/search/global")
     public ResponseEntity<ApiResponse<List<Document>>> globalSearch(
-            @RequestParam("query") String query, @RequestParam("userId") String userId) {
+            @RequestAttribute(AUTHENTICATED_USER_ID) String userId, @RequestParam("query") String query) {
         var matches = internalKnowledgeService.searchFromGlobalKb(query, userId);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(matches));
     }
@@ -135,7 +139,8 @@ public class KnowledgeController {
 
     //个人delete
     @DeleteMapping("/my/delete")
-    public ApiResponse<String> deleteMyDocuments(@RequestParam("filename") String filename, @RequestParam("userId") String userId){
+    public ApiResponse<String> deleteMyDocuments(
+            @RequestAttribute(AUTHENTICATED_USER_ID) String userId, @RequestParam("filename") String filename) {
         return ApiResponse.success(internalKnowledgeService.userDeleteDocument(filename, userId));
     }
 }

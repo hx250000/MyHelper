@@ -1,6 +1,6 @@
 import { requestApi } from './chatApi.js'
 
-// 业务接口暂时仍需 userId；真正的 Session Cookie 由浏览器管理。
+// 本地 userId 只用于前端页面状态；真正的 Session Cookie 由浏览器管理。
 // 旧版的 myhelper.userId 来自手动输入，不视为已通过密码校验。
 const userKey = 'myhelper.passwordLoginUserId'
 

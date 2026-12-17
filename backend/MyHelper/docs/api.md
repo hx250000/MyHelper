@@ -2,7 +2,7 @@
 
 本地地址默认为 `http://localhost:8080`。普通 JSON 响应采用 `{code, message, data}`，详见[统一返回格式](api-response.md)。以下列出当前已注册的业务接口。
 
-**仅用于可信开发环境。** 会话、消息历史和正式聊天接口使用服务端 Session 鉴权；知识库管理和模型调试等其他接口还未接入。当前没有流式回复 API。
+**仅用于可信开发环境。** 会话、消息历史、正式聊天和个人知识库接口（含全局搜索）使用服务端 Session 鉴权；公共知识库读写、调试等接口还未接入。当前没有流式回复 API。
 
 ## 用户注册
 
@@ -104,30 +104,35 @@ curl -i -b "$cookie_jar" -c "$cookie_jar" -X POST http://localhost:8080/api/user
 
 下面整个 `/api/knowledge` 控制器（含查询和删除）要求同时开启 `KNOWLEDGE_ENABLED=true`、`KNOWLEDGE_UPLOAD_ENABLED=true`：
 
+个人库接口和全局搜索只从 Session 获取用户身份，不读取客户端传入的 `userId`。没有有效 Session 返回 `401`，响应不缓存。个人上传、删除还需要 `X-Requested-With: XMLHttpRequest`，浏览器标记为非同源或缺少此头时返回 `403`。公共库原有读写接口保持不变。
+
 | 方法 | 公共库 | 个人库 | 参数 |
 | --- | --- | --- | --- |
-| POST | `/api/knowledge/public/documents` | `/api/knowledge/my/documents` | `multipart/form-data` 的 `file`；个人库另传 `userId` |
-| GET | `/api/knowledge/public/documents` | `/api/knowledge/my/documents` | 个人库传 `userId` |
-| GET | — | `/api/knowledge/my/documents/preview` | `userId`、`filename`（列表返回的完整文件名） |
-| GET | `/api/knowledge/search/public` | `/api/knowledge/search/my` | `query`；个人库另传 `userId` |
-| DELETE | `/api/knowledge/public/delete` | `/api/knowledge/my/delete` | `filename`；个人库另传 `userId` |
+| POST | `/api/knowledge/public/documents` | `/api/knowledge/my/documents` | `multipart/form-data` 的 `file` |
+| GET | `/api/knowledge/public/documents` | `/api/knowledge/my/documents` | 无需参数 |
+| GET | `/api/knowledge/public/documents/preview` | `/api/knowledge/my/documents/preview` | `filename`（列表返回的完整文件名） |
+| GET | `/api/knowledge/search/public` | `/api/knowledge/search/my` | `query` |
+| DELETE | `/api/knowledge/public/delete` | `/api/knowledge/my/delete` | `filename` |
 
 上传支持非空的 `.md` 文件（单文件最多 4 MB，请求最大 10 MB）。在相同知识库范围内再次上传同名文件会替换索引；上传成功返回 `source` 和 `chunkCount`。列表返回按文件名排序的 `{filename, chunkCount, ownerId}` 数组；公库的 `ownerId` 是 `public`，空库返回 `[]`。搜索返回匹配的 Spring AI 文档对象。
 
-`GET /api/knowledge/search/global` 是全局搜索，必传非空的 `query` 和有效的 `userId`。它只搜索公共库（`public/public`）和该用户的私有库（`private/<userId>`），按相似度统一排名，以 0.6 为匹配阈值，合计最多返回 5 个切片，无匹配时返回 `[]`。结果可通过 `metadata.knowledge_type` 区分公库与私库，响应包含 `Cache-Control: no-store`。缺参、空白参数或用户不存在时返回 400；`userId` 只是归属参数，不是鉴权凭据。
+`GET /api/knowledge/search/global` 只需传非空的 `query`。它只搜索公共库（`public/public`）和登录用户的私有库（`private/<userId>`），按相似度统一排名，以 0.6 为匹配阈值，合计最多返回 5 个切片，无匹配时返回 `[]`。结果可通过 `metadata.knowledge_type` 区分公库与私库。登录后缺少 `query` 或内容为空白时返回 `400`。
 
-文档删除同时匹配 Qdrant 元数据 `source`（完整文件名，区分大小写）、`knowledge_type` 和 `owner_id`：个人库使用 `private` 和传入的 `userId`，公共库使用 `public` 和固定的 `public`。接口直接按过滤条件删除全部匹配切片，不会删除整个库、本地原文件或其他范围的同名文档。没有匹配时仍返回传入的文件名；个人库删除会检查用户是否存在，但这不是身份认证。
+文档删除同时匹配 Qdrant 元数据 `source`（完整文件名，区分大小写）、`knowledge_type` 和 `owner_id`：个人库使用 `private` 和从 Session 取得的用户 ID，公共库使用 `public` 和固定的 `public`。接口直接按过滤条件删除全部匹配切片，不会删除整个库、本地原文件或其他范围的同名文档。没有匹配时仍返回传入的文件名。
 
 后端日志可按 `knowledge_document_upload` 和 `knowledge_document_delete` 筛选。日志包含库类型、归属 ID、文件名，异常时会标明失败阶段。上传日志区分新增和同名替换，并记录切片数；删除日志只记录请求成功或失败，不区分没有匹配和已删除，也不记录删除数量。操作日志不记录文档正文或向量。
 
-个人索引预览按私有库、`userId` 和 `filename` 精确筛选，返回 `{id, chunkIndex, text}` 数组和 `Cache-Control: no-store`。`chunkIndex` 从 0 开始，未记录顺序的旧片段以 `null` 返回并排在最后。没有匹配的索引时返回 404。预览只返回实际索引的文本，不返回完整上传原文或向量；和其他个人接口一样，`userId` 只是归属参数，不是鉴权凭据。
+个人索引预览按私有库、登录用户和 `filename` 精确筛选，返回 `{id, chunkIndex, text}` 数组。`chunkIndex` 从 0 开始，未记录顺序的旧片段以 `null` 返回并排在最后。当前用户没有匹配的索引时返回 `404`。预览只返回实际索引的文本，不返回完整上传原文或向量。
 
 ```sh
 curl -i http://localhost:8080/api/knowledge/public/documents \
   -F 'file=@notes.md'
 
-curl -iG http://localhost:8080/api/knowledge/search/global \
-  --data-urlencode 'userId=aB3dE5fG7hI9jK1m' \
+# cookie_jar 是登录时用 curl -c 保存的有效 Cookie 文件。
+curl -i -b "$cookie_jar" http://localhost:8080/api/knowledge/my/documents
+curl -i -b "$cookie_jar" http://localhost:8080/api/knowledge/my/documents \
+  -H 'X-Requested-With: XMLHttpRequest' -F 'file=@notes.md'
+curl -iG -b "$cookie_jar" http://localhost:8080/api/knowledge/search/global \
   --data-urlencode 'query=怎么配置？'
 ```
 

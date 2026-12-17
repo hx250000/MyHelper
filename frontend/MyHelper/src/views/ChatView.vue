@@ -1,10 +1,10 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, getConversations } from '../chatApi'
+import { getChatHistory, getConversations, postChat } from '../chatApi'
 import { getReferenceSources } from '../chatReferences'
 import ChatMarkdown from '../components/ChatMarkdown.vue'
-import { endUserSession, getSavedUserId } from '../userSession'
+import { clearSavedUserId, endUserSession, getSavedUserId } from '../userSession'
 
 const router = useRouter()
 const defaultTitle = '新对话'
@@ -17,7 +17,7 @@ const savedUserId = getSavedUserId()
 const leaving = ref(false)
 const loggingOut = ref(false)
 const logoutError = ref('')
-const activeUserId = ref('')
+const canChat = ref(false)
 const username = ref('')
 const conversations = ref([])
 const conversationId = ref(null)
@@ -37,7 +37,6 @@ const conversationAction = ref(null)
 const newTitle = ref('')
 const actionError = ref('')
 
-const canChat = computed(() => Boolean(activeUserId.value))
 const currentTitle = computed(
   () => conversations.value.find(({ id }) => id === conversationId.value)?.title || defaultTitle,
 )
@@ -49,11 +48,6 @@ watch(
   },
   { flush: 'post' },
 )
-
-function getHistory(user, id) {
-  const query = new URLSearchParams({ userId: user, conversationId: id })
-  return api(`/messages/history?${query}`)
-}
 
 function watchForTitle(id) {
   if (disposed) return
@@ -73,13 +67,12 @@ async function refreshTitles() {
   }
   if (!pendingTitles.size) return
 
-  const user = activeUserId.value
   const request = new AbortController()
   titleRefreshRequest = request
   const abortTimer = setTimeout(() => request.abort(), 5000)
   try {
-    const data = await getConversations(user, request.signal)
-    if (request.signal.aborted || activeUserId.value !== user) return
+    const data = await getConversations(request.signal)
+    if (request.signal.aborted || getSavedUserId() !== savedUserId) return
 
     for (const { id, title } of data.conversations) {
       if (!pendingTitles.has(id) || !title || title === defaultTitle) continue
@@ -87,7 +80,8 @@ async function refreshTitles() {
       if (conversation) conversation.title = title
       pendingTitles.delete(id)
     }
-  } catch {
+  } catch (cause) {
+    handleUnauthorized(cause)
     // 标题刷新失败时保留现有标题，不打断正文或弹出聊天错误。
   } finally {
     clearTimeout(abortTimer)
@@ -132,18 +126,28 @@ function checkSavedUser() {
   else if (userId !== savedUserId) window.location.reload()
 }
 
+function handleUnauthorized(cause) {
+  if (cause?.status !== 401) return false
+  if (!disposed && !leaving.value) {
+    if (getSavedUserId() === savedUserId) clearSavedUserId()
+    checkSavedUser()
+  }
+  return true
+}
+
 async function openChat() {
   if (!savedUserId) return
 
   busy.value = true
   error.value = ''
   try {
-    const data = await getConversations(savedUserId)
+    const data = await getConversations()
     conversations.value = [...data.conversations].sort((a, b) => b.id - a.id)
     username.value = data.username
-    activeUserId.value = savedUserId
+    canChat.value = true
     sidebarOpen.value = false
   } catch (cause) {
+    if (handleUnauthorized(cause)) return
     error.value = `无法打开聊天：${cause.message}`
   } finally {
     busy.value = false
@@ -258,13 +262,13 @@ async function submitConversationAction() {
     return
   }
 
-  const payload = { conversationId: id, userId: activeUserId.value }
+  const payload = { conversationId: id }
   busy.value = true
   try {
     if (kind === 'rename') {
-      conversation.title = await api('/conversation/rename', { ...payload, newName: title })
+      conversation.title = await postChat('/conversation/rename', { ...payload, newName: title })
     } else {
-      await api('/conversation/delete', payload)
+      await postChat('/conversation/delete', payload)
       conversations.value = conversations.value.filter((item) => item.id !== id)
       if (conversationId.value === id) {
         resetChat()
@@ -276,6 +280,7 @@ async function submitConversationAction() {
     pendingTitles.delete(id)
     actionDialog.value?.close()
   } catch (cause) {
+    if (handleUnauthorized(cause)) return
     actionError.value = `${kind === 'rename' ? '重命名' : '删除'}失败：${cause.message}`
   } finally {
     busy.value = false
@@ -288,11 +293,12 @@ async function selectChat(id) {
   busy.value = true
   error.value = ''
   try {
-    messages.value = await getHistory(activeUserId.value, id)
+    messages.value = await getChatHistory(id)
     if (conversationId.value !== id) draft.value = ''
     conversationId.value = id
     sidebarOpen.value = false
   } catch (cause) {
+    if (handleUnauthorized(cause)) return
     error.value = `无法读取历史：${cause.message}`
   } finally {
     busy.value = false
@@ -300,7 +306,6 @@ async function selectChat(id) {
 }
 
 async function send() {
-  const user = activeUserId.value
   const content = draft.value.trim()
   if (busy.value || !canChat.value || !content) return
 
@@ -309,12 +314,11 @@ async function send() {
   pendingMessage.value = content
   try {
     if (conversationId.value === null) {
-      const conversation = await api('/conversation/new', { userId: user })
+      const conversation = await postChat('/conversation/new')
       conversationId.value = conversation.id
       conversations.value.unshift(conversation)
     }
-    const reply = await api('/chat/send', {
-      userId: user,
+    const reply = await postChat('/chat/send', {
       conversationId: conversationId.value,
       content,
     })
@@ -330,14 +334,16 @@ async function send() {
     if (reply.conversationTitlePending) watchForTitle(conversationId.value)
     draft.value = ''
   } catch (cause) {
+    if (handleUnauthorized(cause)) return
     error.value = `未收到回复：${cause.message}`
     if (conversationId.value !== null) {
       draft.value = ''
       pendingMessage.value = ''
       try {
-        messages.value = await getHistory(user, conversationId.value)
+        messages.value = await getChatHistory(conversationId.value)
         error.value += '。已刷新历史，请确认消息状态后再发送。'
-      } catch {
+      } catch (historyError) {
+        if (handleUnauthorized(historyError)) return
         error.value += '。请重新打开聊天确认消息状态，不要直接重发。'
       }
     }

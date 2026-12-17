@@ -1,24 +1,34 @@
+const PROTECTED_WRITE_HEADERS = { 'X-Requested-With': 'XMLHttpRequest' }
+
 export function api(path, body, signal) {
-  return requestApi(
-    path,
-    body === undefined
-      ? { signal }
-      : {
-          signal,
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        },
-  )
+  return body === undefined ? requestApi(path, { signal }) : postJson(path, body, signal)
+}
+
+function postJson(path, body, signal, headers = {}) {
+  const options = { method: 'POST', signal, headers }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    options.body = JSON.stringify(body)
+  }
+  return requestApi(path, options)
 }
 
 export async function requestApi(path, options) {
   const response = await fetch(`/api${path}`, { ...options, credentials: 'same-origin' })
   const result = await response.json().catch(() => null)
   if (!response.ok || result?.code !== 0) {
-    throw new Error(result?.message || `请求失败（HTTP ${response.status}）`)
+    const error = new Error(result?.message || `请求失败（HTTP ${response.status}）`)
+    error.status = response.status
+    throw error
   }
   return result.data
+}
+
+export function requestProtectedWrite(path, options) {
+  return requestApi(path, {
+    ...options,
+    headers: { ...options.headers, ...PROTECTED_WRITE_HEADERS },
+  })
 }
 
 export async function loginUser(username, password, signal) {
@@ -32,7 +42,15 @@ export function registerUser(username, password, signal) {
   return api('/users/register', { username, password }, signal)
 }
 
-export function getConversations(userId, signal) {
-  const query = new URLSearchParams({ userId })
-  return api(`/conversation/my?${query}`, undefined, signal)
+export function getConversations(signal) {
+  return api('/conversation/my', undefined, signal)
+}
+
+export function getChatHistory(conversationId) {
+  const query = new URLSearchParams({ conversationId })
+  return api(`/messages/history?${query}`)
+}
+
+export function postChat(path, body) {
+  return postJson(path, body, undefined, { ...PROTECTED_WRITE_HEADERS })
 }

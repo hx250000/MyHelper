@@ -5,11 +5,12 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @Configuration(proxyBeanMethods = false)
-public class ChatSessionConfig implements WebMvcConfigurer {
+public class SessionAuthConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new SessionAuthInterceptor())
-                .addPathPatterns("/api/conversation/**", "/api/messages/**", "/api/chat/**");
+                .addPathPatterns("/api/conversation/**", "/api/messages/**", "/api/chat/**",
+                        "/api/knowledge/my/**", "/api/knowledge/search/my", "/api/knowledge/search/global");
     }
 }

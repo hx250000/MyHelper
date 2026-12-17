@@ -2,13 +2,20 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { requestApi } from '../chatApi'
+import {
+  deleteMyDocument,
+  getMyDocuments,
+  searchGlobalKnowledge,
+  uploadMyDocument,
+} from '../knowledgeApi'
 import { useKnowledgeSession } from '../useKnowledgeSession'
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024
 const route = useRoute()
 const router = useRouter()
-const { userId, leaving, signal, checkSavedUser } = useKnowledgeSession()
+const { leaving, signal, checkSavedUser, handleUnauthorized } = useKnowledgeSession()
 const documents = ref([])
+let requestedMyDocuments = false
 const loading = ref(true)
 const listError = ref('')
 const activeLibrary = computed(() => (route.query.library === 'public' ? 'public' : 'personal'))
@@ -43,18 +50,17 @@ const searchSourceLabels = new Map([
 async function loadDocuments() {
   if (!checkSavedUser()) return
 
+  requestedMyDocuments = true
   loading.value = true
   listError.value = ''
   try {
-    const query = new URLSearchParams({ userId })
-    const items = await requestApi(`/knowledge/my/documents?${query}`, {
-      signal,
-      cache: 'no-store',
-    })
+    const items = await getMyDocuments(signal)
     if (!Array.isArray(items)) throw new Error('列表响应格式不正确')
-    if (!signal.aborted) documents.value = items
+    if (checkSavedUser()) documents.value = items
   } catch (cause) {
-    if (!signal.aborted) listError.value = `无法加载知识库文档：${cause.message}`
+    if (!signal.aborted && !handleUnauthorized(cause)) {
+      listError.value = `无法加载知识库文档：${cause.message}`
+    }
   } finally {
     loading.value = false
   }
@@ -174,15 +180,13 @@ async function searchKnowledge() {
   searchResults.value = []
 
   try {
-    const params = new URLSearchParams({ query, userId })
-    const items = await requestApi(`/knowledge/search/global?${params}`, {
-      signal: requestSignal,
-      cache: 'no-store',
-    })
+    const items = await searchGlobalKnowledge(query, requestSignal)
     if (!Array.isArray(items)) throw new Error('搜索响应格式不正确')
     if (!requestSignal.aborted && checkSavedUser()) searchResults.value = items
   } catch (cause) {
-    if (!requestSignal.aborted) searchError.value = `搜索失败：${cause.message}`
+    if (!requestSignal.aborted && !handleUnauthorized(cause)) {
+      searchError.value = `搜索失败：${cause.message}`
+    }
   } finally {
     if (activeSearch === controller) {
       activeSearch = null
@@ -203,7 +207,9 @@ async function runMutation(action, filename, request) {
     statusMessage.value = `已${action}「${filename}」。`
     await loadDocuments()
   } catch (cause) {
-    if (!signal.aborted) error.value = `${action}「${filename}」失败：${cause.message}`
+    if (!signal.aborted && !handleUnauthorized(cause)) {
+      error.value = `${action}「${filename}」失败：${cause.message}`
+    }
   } finally {
     pending.value = null
   }
@@ -223,32 +229,26 @@ async function uploadDocument() {
   )
     return
 
-  const body = new FormData()
-  body.set('userId', userId)
-  body.set('file', file)
-  await runMutation('上传', file.name, () =>
-    requestApi('/knowledge/my/documents', { method: 'POST', body, signal }),
-  )
+  await runMutation('上传', file.name, () => uploadMyDocument(file, signal))
 }
 
 async function deleteDocument(filename) {
   if (loading.value || pending.value || !checkSavedUser()) return
   if (!window.confirm(`确定从个人知识库删除「${filename}」及其全部索引切片吗？`)) return
 
-  const query = new URLSearchParams({ userId, filename })
-  await runMutation('删除', filename, () =>
-    requestApi(`/knowledge/my/delete?${query}`, { method: 'DELETE', signal }),
-  )
+  await runMutation('删除', filename, () => deleteMyDocument(filename, signal))
 }
 
-watch(activeLibrary, (library) => {
-  if (library === 'public' && publicDocuments.value === null) void loadPublicDocuments()
-})
+function loadActiveLibrary(library) {
+  if (library === 'public') {
+    if (publicDocuments.value === null) void loadPublicDocuments()
+  } else if (!requestedMyDocuments) {
+    void loadDocuments()
+  }
+}
 
-onMounted(() => {
-  void loadDocuments()
-  if (activeLibrary.value === 'public') void loadPublicDocuments()
-})
+watch(activeLibrary, loadActiveLibrary)
+onMounted(() => loadActiveLibrary(activeLibrary.value))
 </script>
 
 <template>
@@ -752,8 +752,6 @@ onMounted(() => {
 .knowledge-library :is(th, td).knowledge-chunk-count {
   text-align: center;
 }
-
-
 
 .knowledge-row-actions {
   display: inline-flex;

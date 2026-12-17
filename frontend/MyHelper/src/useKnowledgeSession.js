@@ -1,6 +1,6 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { getSavedUserId } from './userSession'
+import { clearSavedUserId, getSavedUserId } from './userSession'
 
 export function useKnowledgeSession() {
   const router = useRouter()
@@ -20,6 +20,15 @@ export function useKnowledgeSession() {
     return false
   }
 
+  function handleUnauthorized(cause) {
+    if (cause?.status !== 401) return false
+    if (!controller.signal.aborted) {
+      if (getSavedUserId() === userId) clearSavedUserId()
+      checkSavedUser()
+    }
+    return true
+  }
+
   onMounted(() => {
     window.addEventListener('storage', checkSavedUser)
     window.addEventListener('pageshow', checkSavedUser)
@@ -32,5 +41,5 @@ export function useKnowledgeSession() {
     controller.abort()
   })
 
-  return { userId, leaving, signal: controller.signal, checkSavedUser }
+  return { leaving, signal: controller.signal, checkSavedUser, handleUnauthorized }
 }
