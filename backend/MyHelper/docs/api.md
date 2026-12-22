@@ -116,11 +116,17 @@ curl -i -b "$cookie_jar" -c "$cookie_jar" -X POST http://localhost:8080/api/user
 
 上传支持非空的 `.md` 文件（单文件最多 4 MB，请求最大 10 MB）。在相同知识库范围内再次上传同名文件会替换索引；上传成功返回 `source` 和 `chunkCount`。列表返回按文件名排序的 `{filename, chunkCount, ownerId}` 数组；公库的 `ownerId` 是 `public`，空库返回 `[]`。搜索返回匹配的 Spring AI 文档对象。
 
+上传时按 Markdown 的 `#` 至 `######` 标题划分章节，首个标题前的非空前言独立处理。父章节正文只索引一次，没有正文的父标题随子章节保留。反引号或波浪号围栏代码块中的标题示例不会触发分节。
+
+每片连同标题最多 768 个 token，按 Spring AI 默认的 `CL100K_BASE` 估算。超长章节、前言和无标题文档会优先沿换行切分，必要时在行内按 Unicode 码点切分。子片会重复所属标题路径。如果需要切分且标题路径本身超过 384 个 token，标题会随正文一起切分，只保留一次。
+
+有标题的切片在搜索结果中带有 `metadata.heading_path`（如 `网络 > DNS > 缓存`）和 `metadata.section_title`（如 `缓存`）。聊天引用的 `sectionTitle` 取最深一级标题，无标题时为 `null`。已有索引保持原样，重新上传同名文档后才应用新规则。
+
 `GET /api/knowledge/search/global` 只需传非空的 `query`。它只搜索公共库（`public/public`）和登录用户的私有库（`private/<userId>`），按相似度统一排名，以 0.6 为匹配阈值，合计最多返回 5 个切片，无匹配时返回 `[]`。结果可通过 `metadata.knowledge_type` 区分公库与私库。登录后缺少 `query` 或内容为空白时返回 `400`。
 
 文档删除同时匹配 Qdrant 元数据 `source`（完整文件名，区分大小写）、`knowledge_type` 和 `owner_id`：个人库使用 `private` 和从 Session 取得的用户 ID，公共库使用 `public` 和固定的 `public`。接口直接按过滤条件删除全部匹配切片，不会删除整个库、本地原文件或其他范围的同名文档。没有匹配时仍返回传入的文件名。
 
-后端日志可按 `knowledge_document_upload` 和 `knowledge_document_delete` 筛选。日志包含库类型、归属 ID、文件名，异常时会标明失败阶段。上传日志区分新增和同名替换，并记录切片数；删除日志只记录请求成功或失败，不区分没有匹配和已删除，也不记录删除数量。操作日志不记录文档正文或向量。
+后端日志可按 `knowledge_document_upload` 和 `knowledge_document_delete` 筛选。日志包含库类型、归属 ID、文件名，异常时会标明失败阶段。上传日志区分新增和同名替换，并记录切片数。索引写入失败时还会记录底层异常类型 `rootCauseType` 和最长切片的 UTF-16 长度 `maxChunkChars`。删除日志只记录请求成功或失败，不区分没有匹配和已删除，也不记录删除数量。操作日志不记录文档正文或向量。
 
 个人索引预览按私有库、登录用户和 `filename` 精确筛选，返回 `{id, chunkIndex, text}` 数组。`chunkIndex` 从 0 开始，未记录顺序的旧片段以 `null` 返回并排在最后。当前用户没有匹配的索引时返回 `404`。预览只返回实际索引的文本，不返回完整上传原文或向量。
 

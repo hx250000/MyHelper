@@ -78,7 +78,7 @@ public class PersistentKnowledgeService {
             var vector = vectors.get(i);
             var bytes = ByteBuffer.allocate(vector.length * Float.BYTES);
             bytes.asFloatBuffer().put(vector);
-            indexed.add(new IndexedChunk(i + 1, InternalKnowledgeService.sectionTitle(text), text, bytes.array()));
+            indexed.add(new IndexedChunk(i + 1, MarkdownChunker.sectionTitle(text), text, bytes.array()));
         }
         return storage.replaceDocument(userId, markdown.filename(), markdown.original(),
                 profile(vectors.getFirst().length), indexed);

@@ -94,7 +94,7 @@ class KnowledgeEnabledApplicationTests {
 
         String filename = "网络 & DNS+.md";
         var ownSource = Map.<String, Object>of("source", filename);
-        doReturn(List.of(new Document("## 首选设置\n内网 DNS。", ownSource),
+        doReturn(List.of(new Document("# 网络\n## DNS\n### 首选设置\n内网 DNS。", ownSource),
                 new Document("## 备用设置\n备用 DNS。", ownSource))).when(knowledge).searchFromUserKb(question, userId);
         doReturn(List.of(new Document("## 公共指南\n默认 DNS。", Map.of("source", "README.md")),
                 new Document("超出预算。".repeat(2000), Map.of("source", "超长手册.md"))))

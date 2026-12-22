@@ -7,6 +7,7 @@ import com.inshot.hx.myhelper.chat.service.ChatContextBudget.HistorySelection;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
+import com.inshot.hx.myhelper.service.MarkdownChunker;
 import com.openai.errors.OpenAIInvalidDataException;
 import com.openai.errors.OpenAIIoException;
 import com.openai.errors.OpenAIServiceException;
@@ -32,7 +33,6 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 
 @Slf4j
 @Service
@@ -43,7 +43,6 @@ public class AiService {
     private static final int MAX_TITLE_LENGTH = 40;
     private static final int MAX_TITLE_INPUT_LENGTH = 1024;
     private static final int MAX_TITLE_OUTPUT_TOKENS = 256;
-    private static final Pattern SECTION_HEADING = Pattern.compile("^ {0,3}##[ \\t]+(\\S.*)$");
     private final ChatModel chatModel;
     private final ChatContextBudget contextBudget;
     private final ChatPrompts chatPrompts;
@@ -309,8 +308,7 @@ public class AiService {
         String source = knowledgeSource(document);
         if (source == null) return null;
 
-        var heading = SECTION_HEADING.matcher(document.getText().lines().findFirst().orElse(""));
-        return new KnowledgeReference(source, heading.matches() ? heading.group(1).stripTrailing() : null);
+        return new KnowledgeReference(source, MarkdownChunker.sectionTitle(document.getText()));
     }
 
     private static String knowledgeSource(Document document) {

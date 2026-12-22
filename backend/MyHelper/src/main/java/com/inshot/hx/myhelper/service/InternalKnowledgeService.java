@@ -19,16 +19,15 @@ import io.qdrant.client.grpc.Points.ScrollResponse;
 import io.qdrant.client.grpc.Common.Condition;
 import io.qdrant.client.grpc.Common.IsNullCondition;
 import lombok.extern.slf4j.Slf4j;
-import org.jspecify.annotations.NonNull;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.TextReader;
-import org.springframework.ai.transformer.splitter.TextSplitter;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder.Op;
 import org.springframework.ai.vectorstore.qdrant.autoconfigure.QdrantVectorStoreProperties;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -61,25 +60,8 @@ public class InternalKnowledgeService {
 
     private final UserService userService;
 
-    private static final Pattern SECTION_START =
-            Pattern.compile("(?m)^(?= {0,3}##[ \\t]+\\S)");
-    private static final Pattern SECTION_TITLE = Pattern.compile("^ {0,3}##[ \\t]+(\\S.*)$");
+    private static final MarkdownChunker MARKDOWN_CHUNKER = new MarkdownChunker();
     private static final Pattern LOG_CONTROL_CHARACTERS = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
-
-    private static final TextSplitter TEXT_SPLITTER = new TextSplitter() {
-        @Override
-        protected @NonNull List<String> splitText(@NonNull String text) {
-            var first = SECTION_START.matcher(text);
-            if (!first.find()) {
-                return text.isBlank() ? List.of() : List.of(text.strip());
-            }
-
-            // 跳过第一个词条前的文档简介，每块保留自己的标题和正文。
-            return Arrays.stream(SECTION_START.split(text.substring(first.start())))
-                    .map(String::strip)
-                    .toList();
-        }
-    };
 
     public InternalKnowledgeService(VectorStore vectorStore, QdrantClient qdrantClient,
                                     QdrantVectorStoreProperties qdrantProperties, UserService userService) {
@@ -132,8 +114,10 @@ public class InternalKnowledgeService {
             vectorStore.add(chunks);
         } catch (RuntimeException exception) {
             log.warn(
-                    "knowledge_document_upload result=failed stage=index_write knowledgeType={} ownerId={} filename=\"{}\" chunkCount={} exceptionType={}",
-                    type, logOwner, logFilename, chunks.size(), exception.getClass().getName()
+                    "knowledge_document_upload result=failed stage=index_write knowledgeType={} ownerId={} filename=\"{}\" chunkCount={} exceptionType={} rootCauseType={} maxChunkChars={}",
+                    type, logOwner, logFilename, chunks.size(), exception.getClass().getName(),
+                    NestedExceptionUtils.getMostSpecificCause(exception).getClass().getName(),
+                    chunks.stream().mapToInt(chunk -> chunk.getText().length()).max().orElse(0)
             );
             // 写入失败，尽力清理本次新数据
             vectorStore.delete(newIds);
@@ -192,7 +176,7 @@ public class InternalKnowledgeService {
                 .replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
-    /** 内存与数据库上传共用同一份切片规则，并保留不参与切片的原文。 */
+    /** Qdrant 与数据库上传共用同一份切片规则，并保留不参与切片的原文。 */
     static ParsedMarkdown parseMarkdown(MultipartFile file, String type, String owner) {
         //检查文件名和文件大小
         if (file == null || file.isEmpty()) {
@@ -231,16 +215,11 @@ public class InternalKnowledgeService {
                 owner
         );
         Document original = reader.read().getFirst();
-        List<Document> chunks = TEXT_SPLITTER.split(original);
+        List<Document> chunks = MARKDOWN_CHUNKER.split(original);
         if (chunks.stream().noneMatch(document -> StringUtils.hasText(document.getText()))) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "Markdown 文档没有可索引的文本");
         }
         return new ParsedMarkdown(source, original.getText(), chunks);
-    }
-
-    static String sectionTitle(String text) {
-        var heading = SECTION_TITLE.matcher(text.lines().findFirst().orElse(""));
-        return heading.matches() ? heading.group(1).stripTrailing() : null;
     }
 
     private static String getMarkdownFilename(String originalFilename) {

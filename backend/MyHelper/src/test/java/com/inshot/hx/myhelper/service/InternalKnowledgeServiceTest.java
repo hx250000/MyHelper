@@ -371,14 +371,16 @@ class InternalKnowledgeServiceTest {
                 mock(UserService.class));
         when(client.scrollAsync(any(ScrollPoints.class)))
                 .thenReturn(Futures.immediateFuture(ScrollResponse.getDefaultInstance()));
-        doThrow(new IllegalStateException("private-upstream-details")).when(vectors).add(anyList());
+        doThrow(new IllegalStateException(new IllegalArgumentException("private-upstream-details")))
+                .when(vectors).add(anyList());
 
         assertEquals(ResultCode.AI_UNAVAILABLE, assertThrows(BusinessException.class,
                 () -> service.userIndexMarkdown(markdown(), "user-a")).getResultCode());
         assertThat(output.getAll())
                 .contains("knowledge_document_upload result=failed stage=index_write knowledgeType=private ownerId=user-a"
-                        + " filename=\"network.md\" chunkCount=2 exceptionType=java.lang.IllegalStateException")
-                .doesNotContain("private-upstream-details", "result=added", "result=replaced");
+                        + " filename=\"network.md\" chunkCount=2 exceptionType=java.lang.IllegalStateException"
+                        + " rootCauseType=java.lang.IllegalArgumentException maxChunkChars=11")
+                .doesNotContain("private-upstream-details", "域名解析", "传输协议", "result=added", "result=replaced");
     }
 
     @Test
