@@ -189,10 +189,19 @@ ALTER TABLE message ADD CONSTRAINT fk_message_reply_to
 ai_model_failure operation=chat conversationId=75 model=gemini-4-hydrogen errorType=upstream_5xx httpStatus=503 durationMs=812 exceptionType=com.openai.errors.InternalServerException rootCauseType=com.openai.errors.InternalServerException reason=null finishReason=null completionTokens=null
 ```
 
-- `httpStatus` 是 OpenAI SDK 或 Spring HTTP 异常携带的上游状态码。没有收到状态码时为 `null`，不代表上游返回成功，也不是前端收到的统一 502。
+- `httpStatus` 来自异常链中的 Google GenAI SDK、OpenAI SDK 或 Spring HTTP 异常。无法提取时为 `null`。后端会将正文调用异常统一转换为 HTTP 502（业务码 `50200`）。
+- 对于 Google GenAI 的 `ClientException`，先看 `httpStatus`。400 时检查请求参数（包括模型支持的 `thinkingLevel`），401/403 时检查密钥与所用 API 是否匹配、服务是否启用及访问权限，404 时核对当前端点可用的模型 ID，429 时检查配额和请求频率。
 - `errorType` 区分限流（`rate_limited`）、上游 HTTP 错误（`upstream_4xx`、`upstream_5xx` 或 `upstream_http_error`）、超时（`timeout`）、网络错误（`network_error`）、无效响应（`invalid_response`）和其他异常（`unexpected_error`）。例如 `reason=blank_text` 表示响应存在但输出为空白。
 - `finishReason` 和 `completionTokens` 分别是模型响应中的结束原因和输出 token 数，未提供时为 `null`。标题报 `blank_text` 且 `finishReason=LENGTH` 时，可结合输出 token 数判断是否触及生成上限。
-- 日志只记录诊断字段，不打印提示词、凭证、上游响应正文或原始异常消息；前端提示保持不变。
+- `reason=unsupported_thinking_level` 表示当前模型端点拒绝了指定的推理级别。将 `AI_THINKING_LEVEL` 留空并重启，正文和标题请求都会省略 `thinkingConfig`，由模型决定推理策略。
+- 其他 Google 异常的 `reason` 优先显示 SDK 附带的错误原因代码（如 `API_KEY_INVALID`），其次显示规范的状态名。没有这两项时，`google_api_error` 表示还有错误说明，`google_empty_error` 表示 SDK 没有提供说明。
+- 默认的 WARN 日志只记录诊断字段。需要在本机查看 Google 具体异常时，在后端 `.env` 添加下面一行并重启，用无敏感内容的测试消息复现，搜索 `ai_model_exception`。排查完删除该行并重启。
+
+```properties
+logging.level.com.inshot.hx.myhelper.chat.service.GoogleGenAiFailure=DEBUG
+```
+
+调试日志显示 Google 异常类型、HTTP 状态码、错误说明首行（最多 512 个字符）与该异常的调用栈。它跳过 SDK 的 Details，过滤常见密钥、URL 和匹配到的提示词行。上游仍可能回显部分请求数据，请勿在生产环境开启或公开粘贴整段日志。前端继续显示统一的业务提示。
 
 ## 当前边界
 
@@ -213,6 +222,6 @@ ai_model_failure operation=chat conversationId=75 model=gemini-4-hydrogen errorT
 
 其中 `ChatPromptsTest` 和 `ChatContextServiceTest` 覆盖模板插值、送给模型的消息顺序、参考资料格式和检索降级；`MyHelperApplicationTests` 覆盖路由注册、并发占用、模型故障释放、后台标题、手动改名与软删除。
 
-`UserLoginSessionTest` 使用真实 HTTP 验证 Session 及会话隔离。当前 `AiServiceLoggingTest` 中禁止输出完整提示词的用例仍会失败，因为 `AiService` 保留了完整 Prompt 的日志。
+`UserLoginSessionTest` 使用真实 HTTP 验证 Session 及会话隔离。`AiServiceLoggingTest` 覆盖上游异常分类，并验证日志不包含测试问题和原始异常消息。
 
 真实环境还可在专用会话运行 [test-send-guard.sh](../scripts/test-send-guard.sh)；它会调用真实模型并保存测试消息，先查看 `bash scripts/test-send-guard.sh --help`。

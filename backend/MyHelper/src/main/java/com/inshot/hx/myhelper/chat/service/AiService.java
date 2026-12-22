@@ -1,5 +1,6 @@
 package com.inshot.hx.myhelper.chat.service;
 
+import com.google.genai.errors.ApiException;
 import com.inshot.hx.myhelper.chat.api.dto.AiResponse;
 import com.inshot.hx.myhelper.chat.api.dto.KnowledgeReference;
 import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
@@ -134,7 +135,6 @@ public class AiService {
                 Math.max(0, current.tokens() - questionTokens - current.historyTokens()),
                 history.size(), selectedHistory.messages().size(), historyReferences.size(),
                 current.includedHistory(), knowledge.size(), current.includedChunks());
-//        log.info("prompt={}",messages);
         var response = callModel(conversationId, new Prompt(messages), estimates);
         return new ChatResult(response, current.references());
     }
@@ -178,7 +178,10 @@ public class AiService {
         var generationMetadata = generation == null ? null : generation.getMetadata();
         String finishReason = generationMetadata == null ? null : generationMetadata.getFinishReason();
         var usage = AiResponse.TokenUsage.from(response == null ? null : response.getMetadata());
-        // 不记录异常消息、堆栈、响应体、选项对象或提示词，避免泄露凭证和用户数据。
+        // 常规日志只记录诊断字段，Google SDK 的详细信息由独立的调试日志处理。
+        if (failure.googleError() != null) {
+            reason = GoogleGenAiFailure.reason(failure.googleError());
+        }
         log.warn("ai_model_failure operation={} conversationId={} model={} errorType={} httpStatus={} "
                         + "durationMs={} exceptionType={} rootCauseType={} reason={} "
                         + "finishReason={} completionTokens={}",
@@ -187,6 +190,9 @@ public class AiService {
                 exception == null ? null : exception.getClass().getName(), failure.rootCauseType(), reason,
                 finishReason == null || finishReason.isBlank() ? null : finishReason,
                 usage == null ? null : usage.completionTokens());
+        if (failure.googleError() != null) {
+            GoogleGenAiFailure.logDetails(failure.googleError(), prompt, operation, conversationId);
+        }
     }
 
     private static String invalidResponseReason(ChatResponse response) {
@@ -199,9 +205,10 @@ public class AiService {
         return text.isBlank() ? "blank_text" : null;
     }
 
-    private record ModelFailure(String errorType, Integer httpStatus, String rootCauseType) {
+    private record ModelFailure(String errorType, Integer httpStatus, String rootCauseType, ApiException googleError) {
         private static ModelFailure from(RuntimeException exception) {
             Integer status = null;
+            ApiException googleError = null;
             Throwable root = null;
             boolean timeout = false;
             boolean network = false;
@@ -212,6 +219,9 @@ public class AiService {
                 root = cause;
                 if (status == null && cause instanceof OpenAIServiceException sdkError) {
                     status = sdkError.statusCode();
+                } else if (status == null && cause instanceof ApiException genAiError) {
+                    status = genAiError.code();
+                    googleError = genAiError;
                 } else if (status == null && cause instanceof RestClientResponseException restError) {
                     status = restError.getStatusCode().value();
                 }
@@ -226,7 +236,7 @@ public class AiService {
                     : timeout ? "timeout"
                     : invalidResponse ? "invalid_response"
                     : network ? "network_error" : "unexpected_error";
-            return new ModelFailure(type, status, root == null ? null : root.getClass().getName());
+            return new ModelFailure(type, status, root == null ? null : root.getClass().getName(), googleError);
         }
 
         private static String httpErrorType(int status) {

@@ -1,13 +1,21 @@
 package com.inshot.hx.myhelper.chat.service;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import com.google.genai.errors.ClientException;
+import com.google.genai.errors.ServerException;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.openai.core.http.Headers;
 import com.openai.errors.InternalServerException;
 import com.openai.errors.OpenAIIoException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
@@ -38,12 +46,21 @@ class AiServiceLoggingTest {
     private static final String PRIVATE_QUESTION = "private-question-not-for-logs";
     private static final String PRIVATE_ERROR = "private-upstream-details-not-for-logs";
 
+    private final Logger googleLogger = (Logger) LoggerFactory.getLogger(GoogleGenAiFailure.class);
+    private final Level originalLevel = googleLogger.getLevel();
     private final ChatModel model = mock(ChatModel.class);
     private final AiService service = new AiService(model, new ChatContextBudget(8192), new ChatPrompts());
 
     @BeforeEach
     void configureModel() {
+        // 其他 Spring 测试可能已从开发者的 .env 加载 DEBUG，显式隔离两种日志级别。
+        googleLogger.setLevel(Level.INFO);
         when(model.getOptions()).thenReturn(OpenAiChatOptions.builder().model("test-model").build());
+    }
+
+    @AfterEach
+    void restoreLogLevel() {
+        googleLogger.setLevel(originalLevel);
     }
 
     @Test
@@ -60,6 +77,80 @@ class AiServiceLoggingTest {
                 .containsPattern("durationMs=\\d+ exceptionType=java\\.lang\\.IllegalStateException")
                 .contains("rootCauseType=com.openai.errors.InternalServerException")
                 .doesNotContain(PRIVATE_ERROR, PRIVATE_QUESTION);
+    }
+
+    @Test
+    void logsWrappedGoogleServerFailureForTitleWithoutFailingChat(CapturedOutput output) {
+        when(model.call(any(Prompt.class))).thenThrow(new RuntimeException(PRIVATE_ERROR,
+                new ServerException(503, PRIVATE_ERROR, PRIVATE_ERROR)));
+
+        assertNull(service.generateConversationTitle(75L, PRIVATE_QUESTION, "answer"));
+
+        assertThat(output.getAll())
+                .contains("operation=title conversationId=75 model=test-model errorType=upstream_5xx httpStatus=503")
+                .contains("rootCauseType=com.google.genai.errors.ServerException")
+                .doesNotContain(PRIVATE_ERROR, PRIVATE_QUESTION);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"400,upstream_4xx", "403,upstream_4xx", "404,upstream_4xx", "429,rate_limited"})
+    void logsWrappedGoogleClientStatusWithoutPrivateDetails(int status, String type, CapturedOutput output) {
+        when(model.call(any(Prompt.class))).thenThrow(new RuntimeException(PRIVATE_ERROR,
+                new ClientException(status, PRIVATE_ERROR, PRIVATE_ERROR)));
+
+        var error = assertThrows(BusinessException.class, () -> service.chatWithoutHistory(PRIVATE_QUESTION));
+
+        assertEquals(ResultCode.AI_UNAVAILABLE, error.getResultCode());
+        assertThat(output.getAll())
+                .contains("operation=chat conversationId=null model=test-model errorType=" + type + " httpStatus=" + status)
+                .contains("exceptionType=java.lang.RuntimeException rootCauseType=com.google.genai.errors.ClientException")
+                .doesNotContain(PRIVATE_ERROR, PRIVATE_QUESTION);
+    }
+
+    @Test
+    void logsGoogleReasonWithoutTheErrorBodyByDefault(CapturedOutput output) {
+        String message = "API key not valid.\nDetails: {\"reason\":\"API_KEY_INVALID\",\"metadata\":\""
+                + PRIVATE_ERROR + "\"}";
+        when(model.call(any(Prompt.class))).thenThrow(new RuntimeException(PRIVATE_ERROR,
+                new ClientException(400, "Bad Request", message)));
+
+        var error = assertThrows(BusinessException.class, () -> service.chatWithoutHistory(PRIVATE_QUESTION));
+
+        assertThat(output.getAll()).contains("reason=API_KEY_INVALID")
+                .doesNotContain("ai_model_exception", "API key not valid.", PRIVATE_ERROR, PRIVATE_QUESTION);
+        assertThat(error.getMessage()).isEqualTo("大模型暂不可用");
+    }
+
+    @Test
+    void identifiesUnsupportedThinkingLevelWithoutDebugLogging(CapturedOutput output) {
+        String message = "Thinking level is unsupported: THINKING_LEVEL_MINIMAL";
+        when(model.call(any(Prompt.class))).thenThrow(new RuntimeException(PRIVATE_ERROR,
+                new ClientException(400, "", message)));
+
+        assertThrows(BusinessException.class, () -> service.chatWithoutHistory(PRIVATE_QUESTION));
+
+        assertThat(output.getAll()).contains("httpStatus=400", "reason=unsupported_thinking_level")
+                .doesNotContain(message, PRIVATE_QUESTION, PRIVATE_ERROR);
+    }
+
+    @Test
+    void debugShowsGoogleMessageAndFramesWithoutCredentialsDetailsOrPrompt(CapturedOutput output) {
+        googleLogger.setLevel(Level.DEBUG);
+        var invalid = new ClientException(400, "INVALID_ARGUMENT",
+                "Unsupported thinkingLevel. x-goog-api-key: secret-value\r\nDetails: " + PRIVATE_ERROR);
+        var echoed = new ClientException(400, "", "Invalid input: " + PRIVATE_QUESTION);
+        var detailsOnly = new ClientException(400, "", "Details: " + PRIVATE_ERROR);
+        when(model.call(any(Prompt.class))).thenThrow(new RuntimeException(PRIVATE_ERROR, invalid))
+                .thenThrow(echoed, detailsOnly);
+
+        assertThrows(BusinessException.class, () -> service.chatWithoutHistory("hi"));
+        assertThrows(BusinessException.class, () -> service.chatWithoutHistory(PRIVATE_QUESTION));
+        assertThrows(BusinessException.class, () -> service.chatWithoutHistory(PRIVATE_QUESTION));
+
+        assertThat(output.getAll()).contains("reason=INVALID_ARGUMENT", "ai_model_exception operation=chat",
+                        "com.google.genai.errors.ClientException: 400 Unsupported thinkingLevel. [redacted]",
+                        "at " + getClass().getName(), "[prompt omitted]", "[details omitted]")
+                .doesNotContain("secret-value", "Details:", PRIVATE_ERROR, PRIVATE_QUESTION);
     }
 
     @Test

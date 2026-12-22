@@ -15,12 +15,10 @@ spring:
       url: ${DB_URL}
       username: ${DB_USERNAME}
       password: ${DB_PASSWORD}
-
   jpa:
     hibernate:
       ddl-auto: update
     show-sql: false
-
   servlet:
     multipart:
       max-file-size: 4MB
@@ -36,7 +34,9 @@ spring:
         initialize-schema: true
         use-tls: false
     model:
+      chat: ${AI_CHAT_PROVIDER:openai}
       embedding: ${AI_EMBEDDING_PROVIDER:none}
+      moderation: none
       image: none
       audio:
         speech: none
@@ -57,6 +57,13 @@ spring:
         metadata-mode: NONE
         options:
           model: ${AI_EMBEDDING_MODEL:BAAI/bge-m3}
+    google:
+      genai:
+        vertex-ai: true
+        api-key: ${GEMINI_API_KEY:}
+        chat:
+          model: ${GEMINI_AI_MODEL:}
+          thinking-level: ${AI_THINKING_LEVEL:}
 
 myhelper:
   chat:
