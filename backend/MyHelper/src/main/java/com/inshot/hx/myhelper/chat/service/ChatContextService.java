@@ -1,6 +1,7 @@
 package com.inshot.hx.myhelper.chat.service;
 
 import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
+import com.inshot.hx.myhelper.chat.service.dto.ChatContext;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
 import lombok.extern.slf4j.Slf4j;
@@ -104,9 +105,5 @@ public class ChatContextService {
     }
 
     private record HistorySearchResult(List<MessageResponse> dialogueHistory, List<Document> references) {
-    }
-
-    public record ChatContext(List<MessageResponse> dialogueHistory, List<Document> knowledge,
-                              List<Document> historyReferences) {
     }
 }

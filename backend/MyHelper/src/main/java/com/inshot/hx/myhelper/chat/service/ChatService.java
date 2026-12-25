@@ -3,6 +3,7 @@ package com.inshot.hx.myhelper.chat.service;
 import com.inshot.hx.myhelper.chat.api.dto.KnowledgeReference;
 import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
 import com.inshot.hx.myhelper.chat.api.dto.SendMessageResponse;
+import com.inshot.hx.myhelper.chat.service.dto.SendMessageCommand;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import lombok.extern.slf4j.Slf4j;
@@ -71,8 +72,5 @@ public class ChatService {
         log.info("对话{}已完成AI回复，回复ID={}", conversationId, assistantMessage.id());
         boolean titlePending = titleService.enqueue(userMessage, assistantMessage);
         return new SendMessageResponse(userMessage, assistantMessage, chatResult.references(), null, titlePending);
-    }
-
-    public record SendMessageCommand(String userId, Long conversationId, String content) {
     }
 }

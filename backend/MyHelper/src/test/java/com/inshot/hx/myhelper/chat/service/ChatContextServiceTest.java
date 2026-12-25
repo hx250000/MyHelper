@@ -2,8 +2,8 @@ package com.inshot.hx.myhelper.chat.service;
 
 import com.inshot.hx.myhelper.chat.api.dto.KnowledgeReference;
 import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
-import com.inshot.hx.myhelper.chat.service.ChatService.SendMessageCommand;
 import com.inshot.hx.myhelper.chat.persistence.MessageStatus;
+import com.inshot.hx.myhelper.chat.service.dto.SendMessageCommand;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;

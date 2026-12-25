@@ -3,7 +3,7 @@ package com.inshot.hx.myhelper.chat.api;
 import com.inshot.hx.myhelper.chat.api.dto.SendMessageRequest;
 import com.inshot.hx.myhelper.chat.api.dto.SendMessageResponse;
 import com.inshot.hx.myhelper.chat.service.ChatService;
-import com.inshot.hx.myhelper.chat.service.ChatService.SendMessageCommand;
+import com.inshot.hx.myhelper.chat.service.dto.SendMessageCommand;
 import com.inshot.hx.myhelper.common.api.ApiResponse;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;

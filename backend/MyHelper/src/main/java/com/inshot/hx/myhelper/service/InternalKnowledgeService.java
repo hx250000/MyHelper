@@ -2,6 +2,7 @@ package com.inshot.hx.myhelper.service;
 
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.dto.knowledge.ParsedMarkdown;
 import com.inshot.hx.myhelper.dto.response.DebugSnapshot;
 import com.inshot.hx.myhelper.dto.response.KnowledgeDocumentSummary;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexChunk;
@@ -421,9 +422,6 @@ public class InternalKnowledgeService {
         }
 
         return ids;
-    }
-
-    record ParsedMarkdown(String filename, String original, List<Document> chunks) {
     }
 
     public synchronized DebugSnapshot getAllDocuments() {

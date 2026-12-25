@@ -2,6 +2,7 @@ package com.inshot.hx.myhelper.service;
 
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.dto.knowledge.IndexedChunk;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
 import com.inshot.hx.myhelper.entity.KnowledgeBase;
 import com.inshot.hx.myhelper.entity.KnowledgeChunk;
@@ -98,8 +99,5 @@ public class KnowledgeStorageService {
 
     private static BusinessException userNotFound() {
         return new BusinessException(ResultCode.NOT_FOUND, "用户不存在");
-    }
-
-    record IndexedChunk(int number, String title, String text, byte[] embedding) {
     }
 }

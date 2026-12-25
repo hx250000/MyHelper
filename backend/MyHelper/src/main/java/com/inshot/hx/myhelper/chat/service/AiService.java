@@ -2,9 +2,10 @@ package com.inshot.hx.myhelper.chat.service;
 
 import com.google.genai.errors.ApiException;
 import com.inshot.hx.myhelper.chat.api.dto.AiResponse;
+import com.inshot.hx.myhelper.chat.api.dto.ChatResult;
 import com.inshot.hx.myhelper.chat.api.dto.KnowledgeReference;
 import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
-import com.inshot.hx.myhelper.chat.service.ChatContextBudget.HistorySelection;
+import com.inshot.hx.myhelper.chat.service.dto.HistorySelection;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
@@ -369,9 +370,6 @@ public class AiService {
                 estimates.candidateHistoryMessages(), estimates.selectedHistoryMessages(),
                 estimates.retrievedHistoryTurns(), estimates.includedHistoryTurns(),
                 estimates.retrievedChunks(), estimates.includedChunks());
-    }
-
-    public record ChatResult(AiResponse response, List<KnowledgeReference> references) {
     }
 
     private record PromptSection(String sectionText, String prompt, int tokens, List<Document> included) {

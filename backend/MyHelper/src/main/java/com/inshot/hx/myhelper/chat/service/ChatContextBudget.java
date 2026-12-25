@@ -1,5 +1,6 @@
 package com.inshot.hx.myhelper.chat.service;
 
+import com.inshot.hx.myhelper.chat.service.dto.HistorySelection;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import org.springframework.ai.chat.messages.Message;
@@ -59,9 +60,6 @@ public class ChatContextBudget {
             start -= 2;
         }
         return new HistorySelection(history.subList(start, history.size()), initialBudget - remaining);
-    }
-
-    public record HistorySelection(List<Message> messages, int estimatedTokens) {
     }
 
     public int estimateMessage(String content) {

@@ -2,11 +2,11 @@ package com.inshot.hx.myhelper.service;
 
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.dto.knowledge.IndexedChunk;
 import com.inshot.hx.myhelper.dto.response.KnowledgeIndexResult;
 import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
 import com.inshot.hx.myhelper.entity.enums.KnowledgeVisibility;
 import com.inshot.hx.myhelper.repository.KnowledgeChunkRepository.ReadableChunk;
-import com.inshot.hx.myhelper.service.KnowledgeStorageService.IndexedChunk;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
