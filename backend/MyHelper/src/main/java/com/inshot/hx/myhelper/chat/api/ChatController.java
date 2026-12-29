@@ -30,6 +30,6 @@ public class ChatController {
     public ApiResponse<SendMessageResponse> send(@RequestAttribute(AUTHENTICATED_USER_ID) String userId,
                                                  @RequestBody SendMessageRequest request) {
         return ApiResponse.success(chatService.sendMessage(
-                new SendMessageCommand(userId, request.conversationId(), request.content())));
+                new SendMessageCommand(userId, request.conversationId(), request.content(), request.fileIds())));
     }
 }

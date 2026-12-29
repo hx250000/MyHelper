@@ -9,6 +9,11 @@ import com.inshot.hx.myhelper.chat.service.dto.SendMessageCommand;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.entity.User;
+import com.inshot.hx.myhelper.file.persistence.FileRelationType;
+import com.inshot.hx.myhelper.file.persistence.FileSource;
+import com.inshot.hx.myhelper.file.persistence.FileType;
+import com.inshot.hx.myhelper.file.persistence.StoredFile;
+import com.inshot.hx.myhelper.file.persistence.StoredFileRepository;
 import com.inshot.hx.myhelper.repository.UserRepository;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
 import io.qdrant.client.QdrantClient;
@@ -38,6 +43,7 @@ import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -94,6 +100,9 @@ class MyHelperApplicationTests {
 
     @Autowired
     private UserRepository users;
+
+    @Autowired
+    private StoredFileRepository files;
 
     @Autowired
     @Qualifier("conversationTitleExecutor")
@@ -253,6 +262,96 @@ class MyHelperApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.conversations.length()").value(1))
                 .andExpect(jsonPath("$.data.conversations[0].id").value(retained.getId()));
+    }
+
+    @Test
+    void sendAndHistoryKeepOrderedAttachmentsOnTheExactQuestion() throws Exception {
+        var request = newChatRequest("files-owner");
+        var id = request.conversationId();
+        var user = request.userId();
+        var first = readyFile(user, "甲.pdf", FileSource.UPLOAD);
+        var second = readyFile(user, "乙.pdf", FileSource.UPLOAD);
+        messages.saveUserMessage(user, id, "没有附件");
+        when(model.call(any(Prompt.class))).thenReturn(modelReply());
+        var mvc = MockMvcBuilders.webAppContextSetup(context).build();
+
+        mvc.perform(chatPost("/api/chat/send", user).content("""
+                {"conversationId":%d,"content":"记录附件","fileIds":["%s","%s"]}
+                """.formatted(id, second.getFileId(), first.getFileId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.userMessage.attachments.length()").value(2))
+                .andExpect(jsonPath("$.data.userMessage.attachments[0].fileId").value(second.getFileId().toString()))
+                .andExpect(jsonPath("$.data.userMessage.attachments[0].relationType").value("INPUT"))
+                .andExpect(jsonPath("$.data.userMessage.attachments[0].storageKey").doesNotExist())
+                .andExpect(jsonPath("$.data.userMessage.attachments[1].sortOrder").value(2))
+                .andExpect(jsonPath("$.data.assistantMessage.attachments").isEmpty());
+
+        mvc.perform(get("/api/messages/history").session(sessionFor(user)).param("conversationId", id.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].attachments").isEmpty())
+                .andExpect(jsonPath("$.data[1].attachments[0].originalName").value("乙.pdf"))
+                .andExpect(jsonPath("$.data[1].attachments[1].fileId").value(first.getFileId().toString()))
+                .andExpect(jsonPath("$.data[2].attachments").isEmpty());
+
+        second.markDeleted();
+        files.saveAndFlush(second);
+        var history = messages.getHistoryForUser(user, id);
+        assertEquals(1, history.get(1).attachments().size());
+        assertEquals(first.getFileId(), history.get(1).attachments().getFirst().fileId());
+    }
+
+    @Test
+    void invalidAttachmentRollsBackTheWholeQuestionBeforeCallingTheModel() throws Exception {
+        var request = newChatRequest("files-invalid");
+        var id = request.conversationId();
+        var user = request.userId();
+        var other = users.saveAndFlush(new User("file-peer", "file-peer"));
+        var valid = readyFile(user, "资料.pdf", FileSource.UPLOAD);
+        var foreign = readyFile(other.getId(), "其他用户.pdf", FileSource.UPLOAD);
+        var deleted = readyFile(user, "已删除.pdf", FileSource.UPLOAD);
+        deleted.markDeleted();
+        files.saveAndFlush(deleted);
+        var mvc = MockMvcBuilders.webAppContextSetup(context).build();
+
+        for (var invalid : List.of(valid.getFileId(), foreign.getFileId(), deleted.getFileId(), UUID.randomUUID())) {
+            mvc.perform(chatPost("/api/chat/send", user).content("""
+                    {"conversationId":%d,"content":"记录附件","fileIds":["%s","%s"]}
+                    """.formatted(id, valid.getFileId(), invalid)))
+                    .andExpect(status().isBadRequest());
+            assertFalse(isBusy(request));
+            assertTrue(messages.getHistoryForUser(user, id).isEmpty());
+        }
+        verify(model, never()).call(any(Prompt.class));
+    }
+
+    @Test
+    void generatedOutputCanBeReusedAsInputWhileKeepingBothLinks() {
+        var request = newChatRequest("files-reuse");
+        var id = request.conversationId();
+        var user = request.userId();
+        var upload = readyFile(user, "上传.pdf", FileSource.UPLOAD);
+        var report = readyFile(user, "报告.pdf", FileSource.GENERATED);
+        var question = messages.saveUserMessage(user, id, "生成报告");
+        assertThrows(BusinessException.class, () -> messages.saveAssistantMessage(user, id, question.id(),
+                "报告", null, null, List.of(), List.of(upload.getFileId())));
+        messages.saveAssistantMessage(user, id, question.id(), "报告", null, null, List.of(), List.of(report.getFileId()));
+        messages.saveUserMessage(user, id, "修改报告", List.of(report.getFileId()));
+
+        var history = messages.getHistoryForUser(user, id);
+        var output = history.get(1).attachments().getFirst();
+        var input = history.get(2).attachments().getFirst();
+        assertEquals(report.getFileId(), output.fileId());
+        assertEquals(output.fileId(), input.fileId());
+        assertEquals(FileRelationType.OUTPUT, output.relationType());
+        assertEquals(FileRelationType.INPUT, input.relationType());
+    }
+
+    private StoredFile readyFile(String userId, String name, FileSource source) {
+        var user = users.findById(userId).orElseThrow();
+        var file = new StoredFile(user, name, UUID.randomUUID().toString(), FileType.PDF,
+                "application/pdf", 100, source);
+        file.markReady();
+        return files.saveAndFlush(file);
     }
 
     @Test

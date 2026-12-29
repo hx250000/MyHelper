@@ -59,7 +59,7 @@ public class ChatService {
         aiService.validateQuestion(userContent);
 
         // 先持久化当前问题，再以其序号为截止点读取此前已完成的问答。
-        MessageResponse userMessage = messageService.saveUserMessage(userId, conversationId, userContent);
+        MessageResponse userMessage = messageService.saveUserMessage(userId, conversationId, userContent, request.fileIds());
         var context = chatContextService.prepare(userId, userMessage);
 
         var chatResult = aiService.chat(conversationId, context.dialogueHistory(), userContent,

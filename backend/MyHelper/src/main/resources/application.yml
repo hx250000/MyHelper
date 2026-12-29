@@ -21,8 +21,8 @@ spring:
     show-sql: false
   servlet:
     multipart:
-      max-file-size: 4MB
-      max-request-size: 10MB
+      max-file-size: 32MB
+      max-request-size: 34MB
   config:
     import: "optional:file:./.env[.properties]"
   ai:
@@ -75,6 +75,12 @@ myhelper:
     enabled: ${KNOWLEDGE_ENABLED:false}
     upload-enabled: ${KNOWLEDGE_UPLOAD_ENABLED:false}
     embedding-index-version: ${KNOWLEDGE_EMBEDDING_INDEX_VERSION:1}
+  files:
+    storage-dir: ./storage
+    upload-dir: upload
+    output-dir: output
+    temp-dir: temp
+    max-file-count: 5
 
 management:
   endpoints:

@@ -10,6 +10,12 @@
 | `conversation` | 自增 `id BIGINT`；`user_id` 必须关联 `user.id` | `title VARCHAR(255)`（应用默认「新对话」）、`model_name VARCHAR(100)`、`deleted`、`busy`、创建和更新时间；索引 `(user_id, deleted, updated_at)` |
 | `message` | 自增 `id BIGINT`；`conversation_id` 必须关联会话；可空 `reply_to` 指向问题消息 | `role`、`content LONGTEXT`、`sequence`、`status`、`model_name`、`token_count`、可空 `reference_sources JSON`、创建和更新时间；`(conversation_id, sequence)`、`reply_to` 各有唯一约束，另有 `(conversation_id, created_at)` 索引 |
 | `history_turn_embedding` | `assistant_message_id` 同时是主键及指向 `message.id` 的外键，外键级联删除 | `input_fingerprint VARCHAR(64)`、`embedding BLOB`；旧问答语义检索时按需写入的可重建缓存 |
+| `stored_file` | 自增 `id BIGINT`，关联用户和会话 | 对外 UUID `file_id` 与存储键 `storage_key` 各自唯一，另存文件名、格式、MIME 类型、字节数、来源、状态和可选过期时间 |
+| `message_file` | 自增 `id BIGINT`，`message_id` 关联消息，`file_id` 指向 `stored_file.id` | 同一消息内文件和序号各自唯一，`sort_order` 从 1 开始。硬删除消息时级联删除关联行，保留文件记录 |
+
+文件可以先于消息保存，所属用户取自会话。发送时传入公开的 `stored_file.file_id`（UUID），服务在锁定会话、校验当前用户和会话状态后批量查找文件。消息和关联行在同一事务提交，只有本用户、本会话中已就绪且未过期的文件可以绑定。历史查询按 `message_file.message_id` 分组，按 `sort_order` 排序。
+
+文件来源（`UPLOAD`、`GENERATED`）固定。用户消息关联输入（`INPUT`），助手消息只能关联生成文件作为输出（`OUTPUT`）。同一个生成文件可在后续问题中再次作为输入，无需复制文件。
 
 用户、会话和消息时间由 `BaseTimeEntity` 的 JPA 生命周期回调维护。消息写入会显式更新会话活动时间；标题由后台在首个完整问答保存后生成，条件更新只写仍未删除且使用默认标题的会话，不靠该 SQL 更新活动时间。
 
@@ -35,6 +41,7 @@
 - 新开发环境可由 Hibernate 按当前映射创建缺失表，`ddl-auto=update` 不是上线迁移流程。
 - 已有环境应先备份并核对实际 schema。`reply_to` 的手工升级示例及旧消息规则见[模型历史的数据库升级说明](model-message-history.md#已有-mysql-数据库升级)，历史缓存表脚本见 [002-history-turn-embedding.sql](migrations/002-history-turn-embedding.sql)。这些 SQL 不是应用自动执行的迁移。
 - 手动维护 schema 时，部署历史参考文档功能前执行 [003-message-reference-sources.sql](migrations/003-message-reference-sources.sql) 添加缺失列。
+- 手动维护 schema 时，部署消息附件功能前执行 [004-message-file.sql](migrations/004-message-file.sql) 创建文件和消息关联表。
 - 实体与包位置见[JPA 映射说明](addition/entity-mapping.md)。
 
 `ai_generation`、`ai_model_call`、SSE 持久化和长期记忆均未落地。原设计保留在[数据库早期设计方案](design/database-proposal.md)，不要用它作为当前建表基准。

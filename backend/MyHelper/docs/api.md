@@ -45,7 +45,7 @@ curl -i http://localhost:8080/api/users/register \
 | `POST /api/conversation/delete` | JSON：`conversationId` | `{conversationId, userId, title, modelName}` |
 | `GET /api/conversation/my` | 无需参数 | `{username, conversations}` |
 | `GET /api/messages/history` | 查询参数：`conversationId` | 消息数组，按会话内 `sequence` 递增 |
-| `POST /api/chat/send` | JSON：`conversationId`、`content` | `{userMessage, assistantMessage, references, conversationTitle, conversationTitlePending}` |
+| `POST /api/chat/send` | JSON：`conversationId`、`content`、可选 `fileIds` | `{userMessage, assistantMessage, references, conversationTitle, conversationTitlePending}` |
 | `POST /api/ai/chat/nomemory` | JSON：`message` | `{reply, id, model, finishReason, usage}`；不查会话、不保存消息 |
 
 会话对象包含 `id`、`userId`、`title`、`modelName`、`createdAt`、`updatedAt`。新会话归登录用户所有，初始标题为「新对话」，`modelName` 为 `null`，实际聊天模型来自后端配置。会话列表接口未显式排序，前端按 `id` 降序展示。
@@ -56,7 +56,21 @@ curl -i http://localhost:8080/api/users/register \
 
 删除请求应使用正整数 `conversationId`，缺少或不合法时返回 HTTP 400。会话不存在返回 404（`40400`），归属不匹配返回 403（`40300`），正在处理消息返回 409（`40900`），可等本轮结束后重试。
 
-消息对象包含 `id`、`conversationId`、`role`、`content`、`sequence`、`status`、`modelName`、`tokenCount`、`createdAt`、`updatedAt`、`referenceSources`。时间字段是服务端 `LocalDateTime`，不包含时区。
+消息对象包含 `id`、`conversationId`、`role`、`content`、`sequence`、`status`、`modelName`、`tokenCount`、`createdAt`、`updatedAt`、`referenceSources`、`attachments`。时间字段是服务端 `LocalDateTime`，不包含时区。
+
+发送时可以用 `fileIds` 为本条用户消息绑定已有文件，数组顺序决定展示顺序。示例中的 UUID 需替换为该会话已有的 `stored_file.file_id`。
+
+```json
+{
+  "conversationId": 1,
+  "content": "保存这份报告供后续讨论",
+  "fileIds": ["0eebb905-0425-4b66-af85-154a4725d74b"]
+}
+```
+
+省略 `fileIds` 或传空数组时沿用纯文本流程。消息正文仍须非空。文件 ID 重复、元素为空、文件不存在、归属不符、未就绪或已过期均返回 HTTP 400，不保存本条消息，也不调用模型。
+
+发送结果和历史中的每条消息均包含 `attachments` 数组，每项含 `fileId`、`originalName`、`mimeType`、`fileSize`（字节）、`relationType`（用户输入 `INPUT` 或助手输出 `OUTPUT`）和 `sortOrder`（从 1 开始）。无附件时返回 `[]`，历史中隐藏过期或已不可用的文件。当前只保存关联并返回元数据，未提供聊天文件上传、下载或模型读取文件的功能。
 
 发送结果和历史消息均返回 `referenceSources`，如 `["README.md", "guide.md"]`。这是随助手回复保存的文件名列表，只包含实际纳入本轮模型输入的知识库文件，按文件名去重并保留首次出现的顺序；公库和个人库的同名文件也合并。它不包含片段、切片 ID 或链接。用户消息、无来源的回复及功能上线前的旧回复均返回空数组。
 

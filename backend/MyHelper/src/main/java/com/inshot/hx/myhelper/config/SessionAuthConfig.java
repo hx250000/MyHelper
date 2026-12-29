@@ -10,7 +10,14 @@ public class SessionAuthConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(new SessionAuthInterceptor())
-                .addPathPatterns("/api/conversation/**", "/api/messages/**", "/api/chat/**",
-                        "/api/knowledge/my/**", "/api/knowledge/search/my", "/api/knowledge/search/global");
+                .addPathPatterns(
+                        "/api/conversation/**",
+                        "/api/messages/**",
+                        "/api/chat/**",
+                        "/api/files/**",
+                        "/api/knowledge/my/**",
+                        "/api/knowledge/search/my",
+                        "/api/knowledge/search/global"
+                );
     }
 }

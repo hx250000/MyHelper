@@ -7,6 +7,8 @@
 | 用户 `user` | `com.inshot.hx.myhelper.entity` | `repository.UserRepository` |
 | 会话 `conversation` | `com.inshot.hx.myhelper.chat.persistence` | `chat.persistence.ConversationRepository` |
 | 消息 `message` | `com.inshot.hx.myhelper.chat.persistence` | `chat.persistence.MessageRepository` |
+| 会话文件 `stored_file` | `com.inshot.hx.myhelper.file.persistence` | `file.persistence.StoredFileRepository` |
+| 消息与文件关联 `message_file` | `com.inshot.hx.myhelper.file.persistence` | `file.persistence.MessageFileRepository` |
 | 问答向量缓存 `history_turn_embedding` | `com.inshot.hx.myhelper.chat.persistence` | `chat.persistence.HistoryTurnEmbeddingRepository` |
 | 保留的 MySQL 文档知识库 `knowledge_base`、`knowledge_document`、`knowledge_chunk` | `com.inshot.hx.myhelper.entity` | 根包下的 `repository.Knowledge*Repository` |
 

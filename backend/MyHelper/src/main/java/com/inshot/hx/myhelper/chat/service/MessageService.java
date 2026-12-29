@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -26,11 +27,13 @@ public class MessageService {
 
     private final MessageRepository messageRepository;
     private final ConversationRepository conversationRepository;
+    private final MessageAttachmentService attachments;
 
     public MessageService(MessageRepository messageRepository,
-                          ConversationRepository conversationRepository) {
+                          ConversationRepository conversationRepository, MessageAttachmentService attachments) {
         this.messageRepository = messageRepository;
         this.conversationRepository = conversationRepository;
+        this.attachments = attachments;
     }
 
     /**
@@ -83,9 +86,11 @@ public class MessageService {
                     return new BusinessException(ResultCode.NOT_FOUND, "会话不存在");
                 });
         checkConversationAccess(conversation, userId);
-        return messageRepository.findByConversation_IdOrderBySequenceAsc(conversationId)
-                .stream()
-                .map(MessageResponse::from)
+        var messages = messageRepository.findByConversation_IdOrderBySequenceAsc(conversationId);
+        if (messages.isEmpty()) return List.of();
+        var byMessage = attachments.forHistory(conversation);
+        return messages.stream()
+                .map(message -> MessageResponse.from(message, byMessage.getOrDefault(message.getId(), List.of())))
                 .toList();
     }
 
@@ -102,19 +107,33 @@ public class MessageService {
     /** 仅入库，不调用模型，也不创建生成任务。 */
     @Transactional
     public MessageResponse saveUserMessage(String userId, Long conversationId, String content) {
+        return saveUserMessage(userId, conversationId, content, List.of());
+    }
+
+    @Transactional
+    public MessageResponse saveUserMessage(String userId, Long conversationId, String content, List<UUID> fileIds) {
         validateContent(content);
         if (content.length() > 10000) {
             log.warn("保存用户消息失败：消息超过 10000 个字符，userId={}, conversationId={}, contentLength={}",
                     userId, conversationId, content.length());
             throw new BusinessException(ResultCode.BAD_REQUEST, "消息不能超过 10000 个字符");
         }
-        return saveCompletedMessage(userId, conversationId, content, MessageRole.USER, null, null, null, List.of());
+        return saveCompletedMessage(userId, conversationId, content, MessageRole.USER, null, null, null, List.of(), fileIds);
     }
 
     /** 保存 AI 消息，不调用模型；关联同一会话中已保存的用户消息。 */
     @Transactional
     public MessageResponse saveAssistantMessage(String userId, Long conversationId, Long replyToMessageId, String content,
                                                 String modelName, Integer tokenCount, List<String> referenceSources) {
+        return saveAssistantMessage(userId, conversationId, replyToMessageId, content,
+                modelName, tokenCount, referenceSources, List.of());
+    }
+
+    /** 输出文件 ID 由服务端生成流程提供。 */
+    @Transactional
+    public MessageResponse saveAssistantMessage(String userId, Long conversationId, Long replyToMessageId, String content,
+                                                String modelName, Integer tokenCount, List<String> referenceSources,
+                                                List<UUID> fileIds) {
         validateContent(content);
         if (modelName != null && modelName.length() > 100) {
             log.warn("保存 AI 消息失败：模型名称超过 100 个字符，userId={}, conversationId={}, modelNameLength={}",
@@ -127,12 +146,12 @@ public class MessageService {
             throw new BusinessException(ResultCode.BAD_REQUEST, "Token 数量不能为负数");
         }
         return saveCompletedMessage(userId, conversationId, content,
-                MessageRole.ASSISTANT, replyToMessageId, modelName, tokenCount, referenceSources);
+                MessageRole.ASSISTANT, replyToMessageId, modelName, tokenCount, referenceSources, fileIds);
     }
 
     private MessageResponse saveCompletedMessage(String userId, Long conversationId, String content,
                                                  MessageRole role, Long replyToMessageId, String modelName,
-                                                 Integer tokenCount, List<String> referenceSources) {
+                                                 Integer tokenCount, List<String> referenceSources, List<UUID> fileIds) {
         validateConversationReference(userId, conversationId);
 
         // 必须先锁会话、再查询最大序号，且锁与消息保存处于同一个短事务。
@@ -157,7 +176,8 @@ public class MessageService {
         message.setTokenCount(tokenCount);
         if (!referenceSources.isEmpty()) message.setReferenceSources(List.copyOf(referenceSources));
         conversation.markMessageActivity();
-        return MessageResponse.from(messageRepository.saveAndFlush(message));
+        var saved = messageRepository.saveAndFlush(message);
+        return MessageResponse.from(saved, attachments.attach(saved, fileIds));
     }
 
     // 寻找回复关联的用户消息

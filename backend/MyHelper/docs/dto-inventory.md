@@ -2,7 +2,7 @@
 
 按 [生产源码](../src/main/java/com/inshot/hx/myhelper) 中的参数、返回值和组合字段核对，包含通过 `var` 接收或随集合传递的对象。箭头表示数据流向。测试只用于核对引用。
 
-共 **26 个跨类 DTO**，其中 3 个是嵌套 `record`，23 个是顶层类型（含通用响应）。另列 1 个 JPA 查询投影、4 个只在 Controller 解包的请求和 2 个未找到调用方的请求。实体、枚举、框架类型和类内中间结果不计入 DTO 总数。
+共 **27 个跨类 DTO**，其中 3 个是嵌套 `record`，24 个是顶层类型（含通用响应）。另列 1 个 JPA 查询投影、4 个只在 Controller 解包的请求和 2 个未找到调用方的请求。实体、枚举、框架类型和类内中间结果不计入 DTO 总数。
 
 ## 1. 嵌套类型
 
@@ -25,25 +25,26 @@
 
 `ParsedMarkdown` 的跨类使用、`IndexedChunk` 和 `ReadableChunk` 都涉及 MySQL 知识库服务。[KnowledgeController](../src/main/java/com/inshot/hx/myhelper/controller/KnowledgeController.java) 中对应的 MySQL 路由已注释，当前上传和检索接口调用 `InternalKnowledgeService`。
 
-## 2. 已独立定义的 23 个跨类 DTO
+## 2. 已独立定义的 24 个跨类 DTO
 
 ### 聊天和知识库服务的参数与返回值（5 个）
 
 | 定义 | 数据流向 | 携带的数据 |
 | --- | --- | --- |
-| [`SendMessageCommand`](../src/main/java/com/inshot/hx/myhelper/chat/service/dto/SendMessageCommand.java) | `ChatController.send` → `ChatService.sendMessage` | `userId` 来自认证上下文，`conversationId`、`content` 来自请求体 |
+| [`SendMessageCommand`](../src/main/java/com/inshot/hx/myhelper/chat/service/dto/SendMessageCommand.java) | `ChatController.send` → `ChatService.sendMessage` | `userId` 来自认证上下文，`conversationId`、`content`、`fileIds` 来自请求体 |
 | [`ChatContext`](../src/main/java/com/inshot/hx/myhelper/chat/service/dto/ChatContext.java) | `ChatContextService.prepare` → `ChatService.processMessage`，后者拆成三项传给 `AiService.chat` | `dialogueHistory`、`knowledge`、`historyReferences` |
 | [`HistorySelection`](../src/main/java/com/inshot/hx/myhelper/chat/service/dto/HistorySelection.java) | `ChatContextBudget.fitHistory` → `AiService.chat` | `messages`（Spring AI 消息）、`estimatedTokens` |
 | [`ParsedMarkdown`](../src/main/java/com/inshot/hx/myhelper/dto/knowledge/ParsedMarkdown.java) | `InternalKnowledgeService.parseMarkdown` → `PersistentKnowledgeService.indexMarkdown` | `filename`、`original`、`chunks` |
 | [`IndexedChunk`](../src/main/java/com/inshot/hx/myhelper/dto/knowledge/IndexedChunk.java) | `PersistentKnowledgeService.indexMarkdown` → `KnowledgeStorageService.replaceDocument`，按列表传入 | `number`、`title`、`text`、`embedding`（字节数组） |
 
-### 聊天、消息和会话（8 个）
+### 聊天、消息和会话（9 个）
 
 | 类型 | 数据流向 |
 | --- | --- |
 | [`ChatResult`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/ChatResult.java) | `AiService.chat` → `ChatService.processMessage`，封装 `AiResponse` 和引用列表。当前定义在 `chat/api/dto`，用于服务间传递。 |
 | [`AiResponse`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/AiResponse.java) | `AiService.chatWithoutHistory` → `AiController`，正式聊天中随 `ChatResult` 传给 `ChatService`。 |
 | [`KnowledgeReference`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/KnowledgeReference.java) | `AiService` → `ChatResult.references` → `ChatService` → `SendMessageResponse.references`。保存消息时只传去重后的来源名。 |
+| [`MessageAttachment`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/MessageAttachment.java) | `MessageAttachmentService` → `MessageResponse.attachments`，按消息返回有序的附件元数据。 |
 | [`MessageResponse`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/MessageResponse.java) | `MessageService` → `MessageController`、`ChatService`、`ChatContextService`。消息还传给历史检索、模型和标题服务，并组成发送响应。 |
 | [`SendMessageResponse`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/SendMessageResponse.java) | `ChatService.sendMessage` → `ChatController.send`，含本轮两条消息、引用和标题状态。 |
 | [`ConversationResponse`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/ConversationResponse.java) | `ConversationService.createConversation` → `ConversationController`，也作为会话列表元素。 |
@@ -70,7 +71,7 @@
 | 类型 | 使用现状 |
 | --- | --- |
 | [`AiRequest`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/AiRequest.java) | `AiController.chat` 只把 `message` 传给 `AiService.chatWithoutHistory`。 |
-| [`SendMessageRequest`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/SendMessageRequest.java) | `ChatController.send` 取出会话 ID 和内容，结合当前用户 ID 构造 `SendMessageCommand`。 |
+| [`SendMessageRequest`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/SendMessageRequest.java) | `ChatController.send` 取出会话 ID、内容和附件 ID 列表，结合当前用户 ID 构造 `SendMessageCommand`。 |
 | [`RenameConversationRequest`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/RenameConversationRequest.java) | `ConversationController.renameConversation` 取出会话 ID 和新名称，连同用户 ID 传给 `ConversationTitleService.renameTitleManually`。 |
 | [`DeleteConversationRequest`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/DeleteConversationRequest.java) | `ConversationController.deleteConversation` 校验会话 ID 后，连同用户 ID 传给 `ConversationService.deleteConversation`。 |
 | [`SaveMessageRequest`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/SaveMessageRequest.java) | 仅见 `MessageService.saveUserMessage(SaveMessageRequest)` 兼容重载，未找到调用方。正式聊天调用三个参数的重载。 |
