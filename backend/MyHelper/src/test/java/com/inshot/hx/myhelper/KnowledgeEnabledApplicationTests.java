@@ -11,10 +11,10 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
-import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.vectorstore.qdrant.QdrantVectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -100,7 +100,7 @@ class KnowledgeEnabledApplicationTests {
         doReturn(List.of(new Document("## 公共指南\n默认 DNS。", Map.of("source", "README.md")),
                 new Document("超出预算。".repeat(2000), Map.of("source", "超长手册.md"))))
                 .when(knowledge).searchFromPublicKb(question);
-        when(model.getOptions()).thenReturn(ChatOptions.builder().model("test-model").build());
+        when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().model("test-model").build());
         when(model.call(any(Prompt.class)))
                 .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("配置说明")))));
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();

@@ -102,6 +102,20 @@ AiService 会先估算固定系统提示词的 token，并在以下阶段为它�
 
 `buildCurrentMessage` 返回的知识库引用只包含实际纳入 prompt、且具有有效来源元数据的文档；超预算或没有来源信息的文档不会作为引用返回。
 
+### 时间工具
+
+正式聊天与无历史聊天都通过 `request.tools(timeTools)` 注册 [TimeTools](../src/main/java/com/inshot/hx/myhelper/tools/TimeTools.java)。自动标题请求不注册工具。聊天模型及其 API 需要支持工具调用。
+
+| 用户问题 | 预期工具 | 模型提供的参数 |
+| --- | --- | --- |
+| 现在几点？ | `getNowDate` | `{}` |
+| 纽约现在几点？ | `getTimeByZone` | `{"zoneId":"America/New_York"}` |
+| 介绍一下 Java 的多态 | 无需工具 | 无 |
+
+客户端仍只需发送自然语言问题。模型负责选择工具并把地点转换为时区 ID。后端默认使用北京时间，按指定时区的规则计算日期、星期和 UTC 偏移量，自动处理夏令时。无效时区会返回错误提示，避免误报北京时间。
+
+Spring AI 将工具结果发回模型生成回复。正式聊天只保存用户问题和最终回答。可以在日志中搜索 `TimeTools.getNowDate` 或 `TimeTools.getTimeByZone` 确认实际执行情况。
+
 ## 调用约定
 
 保存本次用户消息之后，使用返回的 `sequence` 作为独占截止序号：

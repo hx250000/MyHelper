@@ -21,8 +21,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
@@ -59,6 +62,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static com.inshot.hx.myhelper.config.SessionAuthInterceptor.SESSION_USER_ID;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -189,6 +193,40 @@ class MyHelperApplicationTests {
         verify(model).call(sent.capture());
         assertEquals(2, sent.getValue().getInstructions().size());
         assertEquals("解释 {name} 和 {{value}}", sent.getValue().getInstructions().getLast().getText());
+    }
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            现在几点？, getNowDate, {}, Asia/Shanghai
+            纽约现在几点？, getTimeByZone, '{"zoneId":"America/New_York"}', America/New_York
+            """)
+    void chatExecutesRequestedTimeToolAndSavesOnlyTheFinalAnswer(
+            String question, String tool, String arguments, String expectedZone) {
+        var request = newChatRequest(tool);
+        var conversation = conversations.findById(request.conversationId()).orElseThrow();
+        conversation.setTitle("时区查询");
+        conversations.saveAndFlush(conversation);
+        var toolCall = new AssistantMessage.ToolCall("time-1", "function", tool, arguments);
+        var toolRequest = AssistantMessage.builder().content("").toolCalls(List.of(toolCall)).build();
+        when(model.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(toolRequest))), modelReply("时间查询完成"));
+
+        var result = chatService.sendMessage(new SendMessageCommand(
+                request.userId(), request.conversationId(), question));
+
+        var sent = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).call(sent.capture());
+        var firstOptions = assertInstanceOf(OpenAiChatOptions.class, sent.getAllValues().getFirst().getOptions());
+        assertThat(firstOptions.getToolCallbacks()).extracting(callback -> callback.getToolDefinition().name())
+                .contains("getNowDate", "getTimeByZone");
+        var followUp = sent.getAllValues().getLast().getInstructions();
+        var response = assertInstanceOf(ToolResponseMessage.class, followUp.getLast()).getResponses().getFirst();
+        assertEquals("time-1", response.id());
+        assertEquals(tool, response.name());
+        assertThat(response.responseData()).contains(expectedZone, "UTC");
+        assertEquals("时间查询完成", result.assistantMessage().content());
+        assertThat(messages.getHistoryForUser(request.userId(), request.conversationId()))
+                .extracting(message -> message.content()).containsExactly(question, "时间查询完成");
     }
 
     @Test
@@ -564,6 +602,7 @@ class MyHelperApplicationTests {
         assertEquals(512, requests.getLast().getOptions().getMaxTokens());
         var titleRequest = requests.get(1);
         var titleOptions = assertInstanceOf(OpenAiChatOptions.class, titleRequest.getOptions());
+        assertThat(titleOptions.getToolCallbacks()).isNullOrEmpty();
         assertEquals(MODEL_OPTIONS.getModel(), titleOptions.getModel());
         assertEquals(MODEL_OPTIONS.getBaseUrl(), titleOptions.getBaseUrl());
         assertEquals(256, titleOptions.getMaxTokens());

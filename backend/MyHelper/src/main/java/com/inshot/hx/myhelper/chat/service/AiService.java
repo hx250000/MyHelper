@@ -11,6 +11,7 @@ import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
 import com.inshot.hx.myhelper.file.api.dto.FileResource;
 import com.inshot.hx.myhelper.service.MarkdownChunker;
+import com.inshot.hx.myhelper.tools.TimeTools;
 import com.openai.errors.OpenAIInvalidDataException;
 import com.openai.errors.OpenAIIoException;
 import com.openai.errors.OpenAIServiceException;
@@ -47,23 +48,26 @@ import java.util.function.Function;
 public class AiService {
 
     private static final int MAX_KNOWLEDGE_TOKENS = 1024;
-    private static final int MAX_HISTORY_REFERENCE_TOKENS = 512;
+    private static final int MAX_HISTORY_REFERENCE_TOKENS = 1024;
     private static final int MAX_TITLE_LENGTH = 40;
     private static final int MAX_TITLE_INPUT_LENGTH = 1024;
     private static final int MAX_TITLE_OUTPUT_TOKENS = 256;
+
     private final ChatClient chatClient;
     private final String modelName;
     private final ChatContextBudget contextBudget;
     private final ChatPrompts chatPrompts;
+    private final TimeTools timeTools;
     private final int systemPromptTokens;
 
-    AiService(ChatModel chatModel, ChatContextBudget contextBudget, ChatPrompts chatPrompts) {
+    AiService(ChatModel chatModel, ChatContextBudget contextBudget, ChatPrompts chatPrompts, TimeTools timeTools) {
         // 参考资料已由 ChatContextService 检索，避免使用带检索 Advisor 的 ragChatClient。
         this.chatClient = ChatClient.create(chatModel);
         var options = chatModel.getOptions();
         this.modelName = options == null ? null : options.getModel();
         this.contextBudget = contextBudget;
         this.chatPrompts = chatPrompts;
+        this.timeTools = timeTools;
         this.systemPromptTokens = contextBudget.estimateMessage(chatPrompts.system());
     }
 
@@ -229,7 +233,11 @@ public class AiService {
 
     private ChatResponse invokeModel(String operation, Long conversationId, Prompt prompt, long startedAt) {
         try {
-            return chatClient.prompt(prompt).call().chatResponse();
+            var request = chatClient.prompt(prompt);
+            if ("chat".equals(operation)) {
+                request.tools(timeTools);
+            }
+            return request.call().chatResponse();
         } catch (RuntimeException exception) {
             logModelFailure(operation, conversationId, prompt, startedAt, exception, null, null);
             throw exception;
@@ -280,7 +288,6 @@ public class AiService {
         if (response == null) return "missing_response";
         var result = response.getResult();
         if (result == null) return "missing_generation";
-        if (result.getOutput() == null) return "missing_output";
         String text = result.getOutput().getText();
         if (text == null) return "missing_text";
         return text.isBlank() ? "blank_text" : null;

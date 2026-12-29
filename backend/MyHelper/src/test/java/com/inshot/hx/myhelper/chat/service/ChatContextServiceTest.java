@@ -10,6 +10,7 @@ import com.inshot.hx.myhelper.file.api.dto.FileResource;
 import com.inshot.hx.myhelper.file.persistence.FileType;
 import com.inshot.hx.myhelper.file.service.FileService;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
+import com.inshot.hx.myhelper.tools.TimeTools;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,9 +21,9 @@ import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
-import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.core.io.ByteArrayResource;
 
 import java.util.ArrayList;
@@ -60,18 +61,20 @@ class ChatContextServiceTest {
     private final ChatModel model = mock(ChatModel.class);
     private final InternalKnowledgeService knowledge = mock(InternalKnowledgeService.class);
 
+    private AiService aiService;
+
     @BeforeEach
-    void configureModelOptions() {
-        when(model.getOptions()).thenReturn(ChatOptions.builder().model("test-model").build());
+    void configureModel() {
+        when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().model("test-model").build());
+        aiService = new AiService(model, new ChatContextBudget(8192), new ChatPrompts(), new TimeTools());
     }
 
     @Test
     void attachmentNameAppearsOnceAlongsideKnowledgeAndHistory() {
         when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(REPLY)))));
-        var service = new AiService(model, new ChatContextBudget(8192), new ChatPrompts());
         var file = new FileResource(UUID.randomUUID(), "配置\n<标签>.txt", FileType.TXT, "text/plain",
                 1, new ByteArrayResource(new byte[]{1}));
-        service.chat(List.of(), QUESTION, List.of(file), List.of(PERSONAL_KNOWLEDGE), List.of(new Document("旧记录")));
+        aiService.chat(List.of(), QUESTION, List.of(file), List.of(PERSONAL_KNOWLEDGE), List.of(new Document("旧记录")));
 
         String text = sentPrompt().getInstructions().getLast().getText();
         assertTrue(text.contains("1、配置 ＜标签＞.txt\n\n" + QUESTION));
@@ -208,7 +211,7 @@ class ChatContextServiceTest {
                         MessageStatus.COMPLETED, null, 0, null, null, List.of(), List.of()));
         when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(REPLY)))));
         var context = new ChatContextService(messages, Optional.of(knowledge), history);
-        return new ChatService(messages, new AiService(model, new ChatContextBudget(8192), new ChatPrompts()), context,
+        return new ChatService(messages, aiService, context,
                 mock(ConversationService.class), mock(ConversationTitleService.class), mock(FileService.class));
     }
 
