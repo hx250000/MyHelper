@@ -69,7 +69,7 @@ class AiServiceLoggingTest {
         when(model.call(any(Prompt.class))).thenThrow(failure);
 
         var error = assertThrows(BusinessException.class,
-                () -> service.chat(75L, List.of(), PRIVATE_QUESTION, List.of(), List.of()));
+                () -> service.chat(75L, List.of(), PRIVATE_QUESTION, List.of(), List.of(), List.of()));
 
         assertEquals(ResultCode.AI_UNAVAILABLE, error.getResultCode());
         assertThat(output.getAll())

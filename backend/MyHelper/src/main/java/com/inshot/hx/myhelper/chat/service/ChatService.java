@@ -6,10 +6,14 @@ import com.inshot.hx.myhelper.chat.api.dto.SendMessageResponse;
 import com.inshot.hx.myhelper.chat.service.dto.SendMessageCommand;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.file.service.FileService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -20,14 +24,16 @@ public class ChatService {
     private final ChatContextService chatContextService;
     private final ConversationService conversationService;
     private final ConversationTitleService titleService;
+    private final FileService fileService;
 
     ChatService(MessageService messageService, AiService aiService, ChatContextService chatContextService,
-                ConversationService conversationService, ConversationTitleService titleService) {
+                ConversationService conversationService, ConversationTitleService titleService, FileService fileService) {
         this.messageService = messageService;
         this.aiService = aiService;
         this.chatContextService = chatContextService;
         this.conversationService = conversationService;
         this.titleService = titleService;
+        this.fileService = fileService;
     }
 
     /** 单轮同步发送；数据库操作各自提交，模型调用期间不持有数据库事务。 */
@@ -40,7 +46,7 @@ public class ChatService {
             throw new BusinessException(ResultCode.BAD_REQUEST, "会话 ID 必须为正整数");
         }
 
-        conversationService.acquireChat(conversationId, request.userId());
+        conversationService.acquireChat(conversationId, request.userId());//锁定当前会话
         log.info("对话{}进入处理中", conversationId);
         try {
             return processMessage(request);
@@ -57,12 +63,19 @@ public class ChatService {
         log.info("对话：{}，用户：{}发送消息，开始生成回复", conversationId, userId);
 
         aiService.validateQuestion(userContent);
+        List<UUID> fileIds = request.fileIds() == null ? List.of() : request.fileIds();
 
         // 先持久化当前问题，再以其序号为截止点读取此前已完成的问答。
-        MessageResponse userMessage = messageService.saveUserMessage(userId, conversationId, userContent, request.fileIds());
+        MessageResponse userMessage = messageService.saveUserMessage(userId, conversationId, userContent, fileIds);
+        // 准备历史消息和知识库
         var context = chatContextService.prepare(userId, userMessage);
-
-        var chatResult = aiService.chat(conversationId, context.dialogueHistory(), userContent,
+        // 重新获取文件资源
+        var resources = fileService.getFileResources(
+                userId,
+                fileIds
+        );
+        // 对话
+        var chatResult = aiService.chat(conversationId, context.dialogueHistory(), userContent, resources,
                 context.knowledge(), context.historyReferences());
         var aiResponse = chatResult.response();
         var referenceSources = chatResult.references().stream().map(KnowledgeReference::source).distinct().toList();

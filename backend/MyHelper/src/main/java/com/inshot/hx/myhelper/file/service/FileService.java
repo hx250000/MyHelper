@@ -3,6 +3,7 @@ package com.inshot.hx.myhelper.file.service;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.file.api.dto.DownloadFileResponse;
+import com.inshot.hx.myhelper.file.api.dto.FileResource;
 import com.inshot.hx.myhelper.file.api.dto.UploadFileResponse;
 import com.inshot.hx.myhelper.file.persistence.*;
 import com.inshot.hx.myhelper.repository.UserRepository;
@@ -20,9 +21,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.YearMonth;
-import java.util.Locale;
-import java.util.Set;
-import java.util.UUID;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -63,6 +64,76 @@ public class FileService {
         }
         return new UploadFileResponse(stored.getFileId(), name, type, stored.getMimeType(),
                 stored.getFileSize(), stored.getStatus());
+    }
+
+    public List<UUID> uploadAll(
+            String userId,
+            List<MultipartFile> files
+    ) {
+        if (files == null || files.isEmpty()) {
+            return List.of();
+        }
+
+        List<UUID> fileIds = new ArrayList<>();
+
+        for (MultipartFile file : files) {
+            UploadFileResponse result = upload(userId, file);
+
+            fileIds.add(result.fileId());
+        }
+
+        return fileIds;
+    }
+
+    public List<FileResource> getFileResources(
+            String userId,
+            List<UUID> fileIds
+    ) {
+        if (!StringUtils.hasText(userId)) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+
+        if (fileIds == null || fileIds.isEmpty()) {
+            return List.of();
+        }
+
+        if (fileIds.stream().anyMatch(Objects::isNull)
+                || new HashSet<>(fileIds).size() != fileIds.size()) {
+            throw new BusinessException(
+                    ResultCode.BAD_REQUEST,
+                    "文件ID不能为空或重复"
+            );
+        }
+        List<StoredFile> files = storedFileRepository
+                .findByUser_IdAndFileIdInAndStatus(
+                        userId,
+                        fileIds,
+                        FileStatus.READY
+                );
+        if (files.size() != fileIds.size()) {
+            throw new BusinessException(
+                    ResultCode.NOT_FOUND,
+                    "部分文件不存在或不可用"
+            );
+        }
+        Map<UUID, StoredFile> fileMap = files.stream()
+                .collect(Collectors.toMap(
+                        StoredFile::getFileId,
+                        Function.identity()
+                ));
+        return fileIds.stream()
+                .map(fileMap::get)
+                .map(file -> new FileResource(
+                        file.getFileId(),
+                        file.getOriginalName(),
+                        file.getFileType(),
+                        file.getMimeType(),
+                        file.getFileSize(),
+                        fileStorageService.getFile(
+                                file.getStorageKey()
+                        )
+                ))
+                .toList();
     }
 
     public DownloadFileResponse downloadFile(

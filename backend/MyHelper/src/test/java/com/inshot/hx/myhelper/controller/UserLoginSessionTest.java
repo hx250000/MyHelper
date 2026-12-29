@@ -119,8 +119,38 @@ class UserLoginSessionTest {
                 {"username":"session-user-a","password":LEAK_CHECK_PASSWORD}
                 """, null);
         assertEquals(400, response.statusCode());
+        assertEquals(ResultCode.BAD_REQUEST.message(), json.readTree(response.body()).path("message").asText());
         assertThat(output.getAll()).contains("Spring MVC 请求被拒绝：route=/api/users/login, status=400")
-                .doesNotContain("LEAK_CHECK_PASSWORD");
+                .contains("reason=JSON 解析失败，无法识别的 JSON 标记", "行=1，列=")
+                .doesNotContain("LEAK_CHECK_PASSWORD", "session-user-a");
+    }
+
+    @Test
+    void missingBodyIsDistinguishedFromMalformedJson(CapturedOutput output) throws Exception {
+        assertEquals(400, login("", null).statusCode());
+        assertThat(output.getAll()).contains("reason=缺少请求体");
+    }
+
+    @Test
+    void invalidAttachmentLogsFieldAndExpectedTypeWithoutValues(CapturedOutput output) throws Exception {
+        var cookie = sessionCookie(login(credentials("session-user-a"), null));
+        var response = chatPost("/api/chat/send", """
+                {"conversationId":1,"content":"PRIVATE_MESSAGE","fileIds":["INVALID_FILE_ID"]}
+                """, cookie, "same-origin", true);
+
+        assertEquals(400, response.statusCode());
+        assertThat(output.getAll()).contains("字段=fileIds[0]", "期望类型=UUID")
+                .doesNotContain("PRIVATE_MESSAGE", "INVALID_FILE_ID");
+    }
+
+    @Test
+    void historyLogsMissingAndInvalidParametersWithoutValues(CapturedOutput output) throws Exception {
+        var cookie = sessionCookie(login(credentials("session-user-a"), null));
+        assertEquals(400, get("/api/messages/history", cookie).statusCode());
+        assertEquals(400, get("/api/messages/history?conversationId=PRIVATE_ID", cookie).statusCode());
+        assertThat(output.getAll()).contains("reason=缺少请求参数：conversationId",
+                        "reason=请求参数类型不匹配：conversationId，期望类型=Long")
+                .doesNotContain("PRIVATE_ID");
     }
 
     @Test

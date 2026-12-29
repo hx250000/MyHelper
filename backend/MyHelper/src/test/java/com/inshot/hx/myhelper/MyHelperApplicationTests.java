@@ -20,8 +20,10 @@ import io.qdrant.client.QdrantClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -35,6 +37,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -42,6 +46,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -79,6 +86,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.ai.openai.chat.model=test-model"
 })
 class MyHelperApplicationTests {
+
+    @TempDir
+    static Path storageRoot;
+
+    @DynamicPropertySource
+    static void storageProperties(DynamicPropertyRegistry registry) {
+        registry.add("myhelper.files.storage-dir", () -> storageRoot.toString());
+    }
 
     private static final OpenAiChatOptions MODEL_OPTIONS = OpenAiChatOptions.builder()
             .baseUrl("http://localhost:9999/v1/").model("test-model").maxTokens(512).build();
@@ -271,6 +286,8 @@ class MyHelperApplicationTests {
         var user = request.userId();
         var first = readyFile(user, "甲.pdf", FileSource.UPLOAD);
         var second = readyFile(user, "乙.pdf", FileSource.UPLOAD);
+        Files.writeString(storageRoot.resolve(first.getStorageKey()), "%PDF-A");
+        Files.writeString(storageRoot.resolve(second.getStorageKey()), "%PDF-B");
         messages.saveUserMessage(user, id, "没有附件");
         when(model.call(any(Prompt.class))).thenReturn(modelReply());
         var mvc = MockMvcBuilders.webAppContextSetup(context).build();
@@ -284,7 +301,20 @@ class MyHelperApplicationTests {
                 .andExpect(jsonPath("$.data.userMessage.attachments[0].relationType").value("INPUT"))
                 .andExpect(jsonPath("$.data.userMessage.attachments[0].storageKey").doesNotExist())
                 .andExpect(jsonPath("$.data.userMessage.attachments[1].sortOrder").value(2))
+                .andExpect(jsonPath("$.data.userMessage.content").value("记录附件"))
                 .andExpect(jsonPath("$.data.assistantMessage.attachments").isEmpty());
+
+        awaitTitleJobs();
+        var sent = ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).call(sent.capture());
+        var current = (UserMessage) sent.getAllValues().getFirst().getInstructions().getLast();
+        var title = (UserMessage) sent.getAllValues().getLast().getInstructions().getLast();
+        assertTrue(title.getMedia().isEmpty());
+        assertFalse(title.getText().contains("乙.pdf"));
+        assertTrue(current.getText().contains("1、乙.pdf\n2、甲.pdf\n\n记录附件"));
+        assertEquals(2, current.getMedia().size());
+        assertEquals("%PDF-B", new String(current.getMedia().get(0).getDataAsByteArray(), StandardCharsets.UTF_8));
+        assertEquals("%PDF-A", new String(current.getMedia().get(1).getDataAsByteArray(), StandardCharsets.UTF_8));
 
         mvc.perform(get("/api/messages/history").session(sessionFor(user)).param("conversationId", id.toString()))
                 .andExpect(status().isOk())

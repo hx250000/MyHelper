@@ -73,6 +73,8 @@ public class Message extends BaseTimeEntity {
     @Column(name = "token_count")
     private Integer tokenCount;
 
+
+
     /** 助手回复的参考文件名快照；不依赖当前知识库索引。 */
     @Setter
     @JdbcTypeCode(SqlTypes.JSON)

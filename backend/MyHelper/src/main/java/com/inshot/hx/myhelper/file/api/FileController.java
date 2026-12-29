@@ -22,10 +22,23 @@ public class FileController {
     private FileService fileService;
 
     @PostMapping(value = "/test/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ApiResponse<UploadFileResponse> upload(
+    public ApiResponse<UploadFileResponse> testUpload(
             @RequestParam("userId") String userId,
             @RequestParam("file") MultipartFile file) {
         return ApiResponse.success(fileService.upload(userId, file));
+    }
+
+    @PostMapping(
+            value = "/upload",
+            consumes = MediaType.MULTIPART_FORM_DATA_VALUE
+    )
+    public ApiResponse<UploadFileResponse> uploadFile(
+            @RequestAttribute(AUTHENTICATED_USER_ID) String userId,
+            @RequestParam("file") MultipartFile file
+    ) {
+        return ApiResponse.success(
+                fileService.upload(userId, file)
+        );
     }
 
     @GetMapping("/test/{fileId}/download")

@@ -20,4 +20,10 @@ public interface StoredFileRepository extends JpaRepository<StoredFile, Long> {
             String userId,
             FileStatus status
     );
+
+    List<StoredFile> findByUser_IdAndFileIdInAndStatus(
+            String userId,
+            List<UUID> fileIds,
+            FileStatus status
+    );
 }

@@ -6,6 +6,9 @@ import com.inshot.hx.myhelper.chat.persistence.MessageStatus;
 import com.inshot.hx.myhelper.chat.service.dto.SendMessageCommand;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.file.api.dto.FileResource;
+import com.inshot.hx.myhelper.file.persistence.FileType;
+import com.inshot.hx.myhelper.file.service.FileService;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,11 +21,13 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
+import org.springframework.core.io.ByteArrayResource;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -52,6 +57,21 @@ class ChatContextServiceTest {
     private final ConversationHistorySearchService history = mock(ConversationHistorySearchService.class);
     private final ChatModel model = mock(ChatModel.class);
     private final InternalKnowledgeService knowledge = mock(InternalKnowledgeService.class);
+
+    @Test
+    void attachmentNameAppearsOnceAlongsideKnowledgeAndHistory() {
+        when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(REPLY)))));
+        var service = new AiService(model, new ChatContextBudget(8192), new ChatPrompts());
+        var file = new FileResource(UUID.randomUUID(), "配置\n<标签>.txt", FileType.TXT, "text/plain",
+                1, new ByteArrayResource(new byte[]{1}));
+        service.chat(List.of(), QUESTION, List.of(file), List.of(PERSONAL_KNOWLEDGE), List.of(new Document("旧记录")));
+
+        String text = sentPrompt().getInstructions().getLast().getText();
+        assertTrue(text.contains("1、配置 ＜标签＞.txt\n\n" + QUESTION));
+        assertEquals(text.indexOf("＜标签＞.txt"), text.lastIndexOf("＜标签＞.txt"));
+        assertTrue(text.contains("使用内网 DNS。"));
+        assertTrue(text.contains("旧记录"));
+    }
 
     @Test
     void chatSendsSystemPromptAndBothKindsOfReferencesToModel() {
@@ -182,7 +202,7 @@ class ChatContextServiceTest {
         when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(REPLY)))));
         var context = new ChatContextService(messages, Optional.of(knowledge), history);
         return new ChatService(messages, new AiService(model, new ChatContextBudget(8192), new ChatPrompts()), context,
-                mock(ConversationService.class), mock(ConversationTitleService.class));
+                mock(ConversationService.class), mock(ConversationTitleService.class), mock(FileService.class));
     }
 
     private Prompt sentPrompt() {

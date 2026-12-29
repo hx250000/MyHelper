@@ -37,7 +37,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     protected ResponseEntity<Object> handleExceptionInternal(
             Exception exception, Object body, HttpHeaders headers,
             HttpStatusCode status, WebRequest request) {
-        String message = messageFor(status.value());
+        String fallback = messageFor(status.value());
+        String message = fallback;
         if (exception instanceof MethodArgumentNotValidException validationException) {
             String details = validationException.getBindingResult().getAllErrors().stream()
                     .map(error -> error.getDefaultMessage() == null ? "参数校验失败" : error.getDefaultMessage())
@@ -52,9 +53,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             log.error("Spring MVC 请求处理异常：route={}, status={}, exceptionType={}",
                     matchedRoute(request), status.value(), exception.getClass().getName(), exception);
         } else {
-            // 不记录原始异常消息，避免 JSON 解析错误携带请求正文或校验错误携带密码。
             log.warn("Spring MVC 请求被拒绝：route={}, status={}, exceptionType={}, reason={}",
-                    matchedRoute(request), status.value(), exception.getClass().getName(), messageFor(status.value()));
+                    matchedRoute(request), status.value(), exception.getClass().getName(),
+                    MvcErrorLog.reason(exception, fallback));
         }
         return super.handleExceptionInternal(exception,
                 ApiResponse.failure(status.value() * 100, message), headers, status, request);
