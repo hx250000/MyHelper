@@ -10,6 +10,7 @@ import com.inshot.hx.myhelper.file.api.dto.FileResource;
 import com.inshot.hx.myhelper.file.persistence.FileType;
 import com.inshot.hx.myhelper.file.service.FileService;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -19,6 +20,7 @@ import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.document.Document;
 import org.springframework.core.io.ByteArrayResource;
@@ -57,6 +59,11 @@ class ChatContextServiceTest {
     private final ConversationHistorySearchService history = mock(ConversationHistorySearchService.class);
     private final ChatModel model = mock(ChatModel.class);
     private final InternalKnowledgeService knowledge = mock(InternalKnowledgeService.class);
+
+    @BeforeEach
+    void configureModelOptions() {
+        when(model.getOptions()).thenReturn(ChatOptions.builder().model("test-model").build());
+    }
 
     @Test
     void attachmentNameAppearsOnceAlongsideKnowledgeAndHistory() {

@@ -49,13 +49,14 @@ class AiServiceLoggingTest {
     private final Logger googleLogger = (Logger) LoggerFactory.getLogger(GoogleGenAiFailure.class);
     private final Level originalLevel = googleLogger.getLevel();
     private final ChatModel model = mock(ChatModel.class);
-    private final AiService service = new AiService(model, new ChatContextBudget(8192), new ChatPrompts());
+    private AiService service;
 
     @BeforeEach
     void configureModel() {
         // 其他 Spring 测试可能已从开发者的 .env 加载 DEBUG，显式隔离两种日志级别。
         googleLogger.setLevel(Level.INFO);
         when(model.getOptions()).thenReturn(OpenAiChatOptions.builder().model("test-model").build());
+        service = new AiService(model, new ChatContextBudget(8192), new ChatPrompts());
     }
 
     @AfterEach

@@ -15,12 +15,14 @@ import com.openai.errors.OpenAIInvalidDataException;
 import com.openai.errors.OpenAIIoException;
 import com.openai.errors.OpenAIServiceException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.content.Media;
 import org.springframework.ai.document.Document;
@@ -49,13 +51,17 @@ public class AiService {
     private static final int MAX_TITLE_LENGTH = 40;
     private static final int MAX_TITLE_INPUT_LENGTH = 1024;
     private static final int MAX_TITLE_OUTPUT_TOKENS = 256;
-    private final ChatModel chatModel;
+    private final ChatClient chatClient;
+    private final String modelName;
     private final ChatContextBudget contextBudget;
     private final ChatPrompts chatPrompts;
     private final int systemPromptTokens;
 
     AiService(ChatModel chatModel, ChatContextBudget contextBudget, ChatPrompts chatPrompts) {
-        this.chatModel = chatModel;
+        // 参考资料已由 ChatContextService 检索，避免使用带检索 Advisor 的 ragChatClient。
+        this.chatClient = ChatClient.create(chatModel);
+        var options = chatModel.getOptions();
+        this.modelName = options == null ? null : options.getModel();
         this.contextBudget = contextBudget;
         this.chatPrompts = chatPrompts;
         this.systemPromptTokens = contextBudget.estimateMessage(chatPrompts.system());
@@ -73,8 +79,8 @@ public class AiService {
         if (contextBudget.remainAfter(contextBudget.estimateMessage(system)) < contextBudget.estimateMessage(turn)) {
             return null;
         }
-        // 保留模型实现所需的选项类型，以及已配置的模型和连接参数。
-        var titleOptions = chatModel.getOptions().mutate().maxTokens(MAX_TITLE_OUTPUT_TOKENS).build();
+        // ChatClient 将本次请求的输出上限合并到供应商默认选项，不影响正文。
+        var titleOptions = ChatOptions.builder().maxTokens(MAX_TITLE_OUTPUT_TOKENS).build();
         var prompt = new Prompt(List.of(new SystemMessage(system), new UserMessage(turn)), titleOptions);
         long startedAt = System.nanoTime();
         ChatResponse response;
@@ -99,7 +105,7 @@ public class AiService {
             return null;
         }
         log.info("title_generation status=success conversationId={} model={} durationMs={}",
-                conversationId, titleOptions.getModel(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt));
+                conversationId, modelName, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt));
         return limitCodePoints(title, MAX_TITLE_LENGTH).stripTrailing();
     }
 
@@ -141,7 +147,6 @@ public class AiService {
                 .media(buildMedia(attachments))
                 .build();
         messages.add(userMessage);
-        log.info("prompt:{}", messages);
         var estimates = new PromptEstimates(systemPromptTokens, questionTokens,
                 selectedHistory.estimatedTokens() + current.historyTokens(),
                 Math.max(0, current.tokens() - questionTokens - current.historyTokens()),
@@ -224,7 +229,7 @@ public class AiService {
 
     private ChatResponse invokeModel(String operation, Long conversationId, Prompt prompt, long startedAt) {
         try {
-            return chatModel.call(prompt);
+            return chatClient.prompt(prompt).call().chatResponse();
         } catch (RuntimeException exception) {
             logModelFailure(operation, conversationId, prompt, startedAt, exception, null, null);
             throw exception;
@@ -250,7 +255,6 @@ public class AiService {
     private void logModelFailure(String operation, Long conversationId, Prompt prompt, long startedAt,
                                  RuntimeException exception, String reason, ChatResponse response) {
         var failure = ModelFailure.from(exception);
-        var options = prompt.getOptions() != null ? prompt.getOptions() : chatModel.getOptions();
         var generation = response == null ? null : response.getResult();
         var generationMetadata = generation == null ? null : generation.getMetadata();
         String finishReason = generationMetadata == null ? null : generationMetadata.getFinishReason();
@@ -262,7 +266,7 @@ public class AiService {
         log.warn("ai_model_failure operation={} conversationId={} model={} errorType={} httpStatus={} "
                         + "durationMs={} exceptionType={} rootCauseType={} reason={} "
                         + "finishReason={} completionTokens={}",
-                operation, conversationId, options == null ? null : options.getModel(), failure.errorType(),
+                operation, conversationId, modelName, failure.errorType(),
                 failure.httpStatus(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt),
                 exception == null ? null : exception.getClass().getName(), failure.rootCauseType(), reason,
                 finishReason == null || finishReason.isBlank() ? null : finishReason,

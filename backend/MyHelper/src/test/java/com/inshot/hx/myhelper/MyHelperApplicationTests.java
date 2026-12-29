@@ -24,6 +24,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -159,6 +162,33 @@ class MyHelperApplicationTests {
                 "GET /api/conversation/my", "GET /api/messages/history", "POST /api/ai/chat/nomemory")) {
             assertTrue(registered.contains(route), () -> "缺少聊天接口：" + route);
         }
+    }
+
+    @Test
+    void noMemoryChatPreservesLiteralInputAndResponseMetadata() throws Exception {
+        var output = new Generation(new AssistantMessage("测试回复"),
+                ChatGenerationMetadata.builder().finishReason("STOP").build());
+        var metadata = ChatResponseMetadata.builder().id("reply-1").model("actual-model")
+                .usage(new DefaultUsage(20, 7, 27)).build();
+        when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(output), metadata));
+
+        MockMvcBuilders.webAppContextSetup(context).build()
+                .perform(post("/api/ai/chat/nomemory").contentType(MediaType.APPLICATION_JSON).content("""
+                        {"message":"解释 {name} 和 {{value}}"}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reply").value("测试回复"))
+                .andExpect(jsonPath("$.data.id").value("reply-1"))
+                .andExpect(jsonPath("$.data.model").value("actual-model"))
+                .andExpect(jsonPath("$.data.finishReason").value("stop"))
+                .andExpect(jsonPath("$.data.usage.promptTokens").value(20))
+                .andExpect(jsonPath("$.data.usage.completionTokens").value(7))
+                .andExpect(jsonPath("$.data.usage.totalTokens").value(27));
+
+        var sent = ArgumentCaptor.forClass(Prompt.class);
+        verify(model).call(sent.capture());
+        assertEquals(2, sent.getValue().getInstructions().size());
+        assertEquals("解释 {name} 和 {{value}}", sent.getValue().getInstructions().getLast().getText());
     }
 
     @Test
@@ -498,7 +528,7 @@ class MyHelperApplicationTests {
         var titleStarted = new CountDownLatch(1);
         var finishTitle = new CountDownLatch(1);
         when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
-            if (invocation.<Prompt>getArgument(0).getOptions() == null) return modelReply();
+            if (!isTitleRequest(invocation.getArgument(0))) return modelReply();
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
             titleStarted.countDown();
             assertTrue(finishTitle.await(10, TimeUnit.SECONDS));
@@ -529,8 +559,10 @@ class MyHelperApplicationTests {
         assertEquals("测试会话主题", conversations.findById(request.conversationId()).orElseThrow().getTitle());
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(3)).call(prompts.capture());
-        var titleRequest = prompts.getAllValues().stream().filter(prompt -> prompt.getOptions() != null)
-                .findFirst().orElseThrow();
+        var requests = prompts.getAllValues();
+        assertEquals(512, requests.getFirst().getOptions().getMaxTokens());
+        assertEquals(512, requests.getLast().getOptions().getMaxTokens());
+        var titleRequest = requests.get(1);
         var titleOptions = assertInstanceOf(OpenAiChatOptions.class, titleRequest.getOptions());
         assertEquals(MODEL_OPTIONS.getModel(), titleOptions.getModel());
         assertEquals(MODEL_OPTIONS.getBaseUrl(), titleOptions.getBaseUrl());
@@ -547,7 +579,7 @@ class MyHelperApplicationTests {
     void titleFailureDoesNotFailTheReplyOrGenerateATitleFromLaterTurns() throws Exception {
         var request = newChatRequest("title-failure");
         when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
-            if (invocation.<Prompt>getArgument(0).getOptions() != null) {
+            if (isTitleRequest(invocation.getArgument(0))) {
                 throw new IllegalStateException("title unavailable");
             }
             return modelReply();
@@ -584,7 +616,7 @@ class MyHelperApplicationTests {
         var titleStarted = new CountDownLatch(1);
         var finishTitle = new CountDownLatch(1);
         when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
-            if (invocation.<Prompt>getArgument(0).getOptions() == null) return modelReply();
+            if (!isTitleRequest(invocation.getArgument(0))) return modelReply();
             titleStarted.countDown();
             assertTrue(finishTitle.await(10, TimeUnit.SECONDS));
             return modelReply("自动标题");
@@ -602,6 +634,10 @@ class MyHelperApplicationTests {
 
         awaitTitleJobs();
         assertEquals("手动修改的标题", conversations.findById(request.conversationId()).orElseThrow().getTitle());
+    }
+
+    private static boolean isTitleRequest(Prompt prompt) {
+        return prompt.getInstructions().getFirst().getText().contains("第一轮问答");
     }
 
     private SendMessageCommand newChatRequest(String userId) {

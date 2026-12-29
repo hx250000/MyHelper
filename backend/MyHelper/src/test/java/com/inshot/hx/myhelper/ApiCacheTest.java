@@ -2,6 +2,7 @@ package com.inshot.hx.myhelper;
 
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -9,9 +10,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
 import java.util.List;
-
-import org.springframework.ai.chat.model.ChatModel;
-
 
 @Slf4j
 @SpringBootTest
@@ -23,10 +21,11 @@ public class ApiCacheTest {
             """;
 
     @Autowired
-    private ChatModel chatModel;
+    private ChatClient.Builder chatClientBuilder;
 
     @Test
     public void test() throws InterruptedException {
+        var chatClient = chatClientBuilder.build();
         String question = "请解释 Spring Bean 的生命周期。";
 
         Prompt prompt = new Prompt(List.of(
@@ -39,7 +38,7 @@ public class ApiCacheTest {
             try {
                 log.info("第 {} 次请求开始", i + 1);
 
-                var res = chatModel.call(prompt);
+                var res = chatClient.prompt(prompt).call().chatResponse();
 
                 log.info("第 {} 次请求成功，耗时 {} ms",
                         i + 1,

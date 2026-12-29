@@ -29,7 +29,7 @@
 正式聊天由 `ChatService` 调用完整入口：
 
 ```java
-aiService.chat(conversationId, dialogueHistory, question, knowledge, historyReferences);
+aiService.chat(conversationId, dialogueHistory, question, files, knowledge, historyReferences);
 ```
 
 完整入口依次执行：
@@ -38,7 +38,7 @@ aiService.chat(conversationId, dialogueHistory, question, knowledge, historyRefe
 2. `buildCurrentMessage` 把当前问题、语义检索历史和知识库资料组装为一条当前 `UserMessage` 的文本。
 3. `toModelHistory` 把近期数据库历史转换为 Spring AI 的消息类型；`ChatContextBudget.fitHistory` 再从最新的完整问答轮次开始，选出预算内的历史。
 4. 按 `SystemMessage`、选中的近期历史、当前 `UserMessage` 的顺序组装 `Prompt`。
-5. `callModel` 同步调用 `ChatModel`，验证响应后转成 `AiResponse`。
+5. `callModel` 通过 `ChatClient` 同步取得完整的 `ChatResponse`，验证响应后转成 `AiResponse`。
 6. 返回 `ChatResult`：模型响应，以及实际纳入 prompt 且能生成来源信息的知识库引用。
 
 `chatWithoutHistory`、`chat(history, question)` 和 `chat(history, question, knowledge)` 是方便调用的重载，最终都会转到完整入口。`chatWithoutHistory` 只返回 `AiResponse`；完整入口返回带引用的 `ChatResult`。
@@ -92,7 +92,9 @@ AiService 会先估算固定系统提示词的 token，并在以下阶段为它�
 
 ### 模型调用、错误与结果
 
-`callModel` 负责同步调用 `chatModel.call(prompt)`：
+正式聊天、无历史聊天与后台标题生成共用 `AiService` 的 `ChatClient`。每次请求都在 `invokeModel` 中执行 `chatClient.prompt(prompt).call().chatResponse()`，保留模型返回的文本、结束原因和 Token 用量。标题请求单独设置输出上限，正文沿用模型默认选项。
+
+知识库检索由 `ChatContextService` 负责。这里的客户端没有挂载 `ragChatClient` 的检索 Advisor，避免重复查询或绕过现有的资料筛选和预算控制。
 
 - 模型调用抛出运行时异常时，记录 `ai_model_failure`，并转成 `AI_UNAVAILABLE` 业务错误。标题调用失败也记录该日志，但不影响正文回复。
 - 响应对象、生成结果、输出对象或输出文本缺失，或文本为空白时，记录无效响应并返回可重试的业务错误。
