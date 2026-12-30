@@ -182,14 +182,12 @@ public class FileService {
         if (!StringUtils.hasText(userId)) {
             throw new BusinessException(ResultCode.UNAUTHORIZED);
         }
-
         if (fileId == null) {
             throw new BusinessException(
                     ResultCode.BAD_REQUEST,
                     "文件ID不能为空"
             );
         }
-
         StoredFile storedFile = storedFileRepository
                 .findByFileIdAndUser_IdAndStatus(
                         fileId,
@@ -200,12 +198,10 @@ public class FileService {
                         ResultCode.NOT_FOUND,
                         "文件不存在或已被删除"
                 ));
-
         FileSystemResource resource =
                 fileStorageService.getFile(
                         storedFile.getStorageKey()
                 );
-
         return new DownloadFileResponse(
                 storedFile.getOriginalName(),
                 storedFile.getMimeType(),

@@ -18,6 +18,10 @@ public class SessionAuthConfig implements WebMvcConfigurer {
                         "/api/knowledge/my/**",
                         "/api/knowledge/search/my",
                         "/api/knowledge/search/global"
+                )
+                .excludePathPatterns(
+                        "/api/files/test/upload",
+                        "/api/files/test/{fileId}/download"
                 );
     }
 }

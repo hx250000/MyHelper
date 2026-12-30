@@ -46,7 +46,28 @@ public class FileController {
             @PathVariable UUID fileId,
             @RequestParam("userId") String userId
     ){
-        return download(fileId,userId);
+        DownloadFileResponse result =
+                fileService.downloadFile(userId, fileId);
+
+        ContentDisposition disposition =
+                ContentDisposition.attachment()
+                        .filename(
+                                result.originalName(),
+                                StandardCharsets.UTF_8
+                        )
+                        .build();
+
+        return ResponseEntity.ok()
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        disposition.toString()
+                )
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(
+                        MediaType.parseMediaType(result.mimeType())
+                )
+                .contentLength(result.fileSize())
+                .body(result.resource());
     }
 
     @GetMapping("/{fileId}/download")
