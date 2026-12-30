@@ -1,6 +1,7 @@
 package com.inshot.hx.myhelper.tools.file;
 
 import com.inshot.hx.myhelper.file.api.dto.UploadFileResponse;
+import com.inshot.hx.myhelper.file.api.dto.generation.TextData;
 import com.inshot.hx.myhelper.file.persistence.FileType;
 import com.inshot.hx.myhelper.file.service.FileGenerationService;
 import com.inshot.hx.myhelper.tools.ChatToolContext;
@@ -10,6 +11,7 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Locale;
 
 /** 文本类文件的模型工具入口，具体格式调度交给 FileGenerationService。 */
@@ -32,12 +34,12 @@ public class TextGenerateTool implements FileGenerationTool {
             @ToolParam(description = "文件展示名称，必须包含扩展名")
             String fileName,
             @ToolParam(description = "文件的完整正文内容")
-            String content,
+            TextData content,
             ToolContext toolContext) {
         ChatToolContext context = ChatToolContext.from(toolContext);
         FileType type = parseTextType(fileType);
         UploadFileResponse saved = fileGenerationService.generate(
-                context.userId(), fileName, type, content);
+                context.userId(), fileName, type, content, List.of());
         context.addGeneratedFile(saved.fileId());
         return "文件已生成：" + saved.originalName();
     }

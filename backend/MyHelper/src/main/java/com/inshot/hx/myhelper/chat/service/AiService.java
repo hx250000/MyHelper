@@ -239,7 +239,7 @@ public class AiService {
                     .append("\n");
         }
 
-        builder.append("\n")
+        builder.append("\n以下是当前问题：\n")
                 .append(question);
 
         return builder.toString();
@@ -247,6 +247,7 @@ public class AiService {
 
     private ChatResponse invokeModel(String operation, Long conversationId, Prompt prompt, long startedAt,
                                      ChatToolContext tools) {
+        log.info("prompt:{}",prompt);
         try {
             var request = chatClient.prompt(prompt);
             if ("chat".equals(operation)) {
