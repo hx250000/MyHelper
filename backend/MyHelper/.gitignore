@@ -34,3 +34,8 @@ build/
 
 **/temp/
 /storage/
+
+### Python document generators ###
+/.venv/
+__pycache__/
+*.py[cod]

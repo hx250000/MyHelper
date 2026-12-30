@@ -4,11 +4,9 @@ import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.file.api.dto.FileResource;
 import com.inshot.hx.myhelper.file.api.dto.UploadFileResponse;
-import com.inshot.hx.myhelper.file.api.dto.generation.FileData;
-import com.inshot.hx.myhelper.file.api.dto.generation.ImageData;
-import com.inshot.hx.myhelper.file.api.dto.generation.ImageGenerateParams;
-import com.inshot.hx.myhelper.file.api.dto.generation.TextData;
+import com.inshot.hx.myhelper.file.api.dto.generation.*;
 import com.inshot.hx.myhelper.file.persistence.FileType;
+import com.inshot.hx.myhelper.file.service.generation.DocumentGenerateService;
 import com.inshot.hx.myhelper.file.service.generation.ImageGenerateService;
 import com.inshot.hx.myhelper.file.service.generation.TextGenerateService;
 import lombok.RequiredArgsConstructor;
@@ -36,11 +34,14 @@ import java.util.concurrent.TimeUnit;
 public class FileGenerationService {
     private static final Set<FileType> TEXT_TYPES =
             Set.of(FileType.TXT, FileType.MD, FileType.JSON, FileType.HTML, FileType.XML);
+    private static final Set<FileType> DOCUMENT_TYPES =
+            Set.of(FileType.DOCX, FileType.PDF);
     private static final Set<FileType> REFERENCE_IMAGE_TYPES =
             Set.of(FileType.PNG, FileType.JPEG, FileType.WEBP);
 
     private final TextGenerateService textGenerateService;
     private final ImageGenerateService imageGenerateService;
+    private final DocumentGenerateService documentGenerateService;
     private final FileService fileService;
 
     private final String pathPrefix = "myhelper-generated-";
@@ -64,13 +65,18 @@ public class FileGenerationService {
         try {
             temporary = Files.createTempFile(pathPrefix, "." + fileType.name().toLowerCase(Locale.ROOT));
             long fileStart = System.nanoTime();
-            log.info("开始生成文件 file={} fileType={} yearMonth={} time={}",
+            log.info("文件生成开始 file={} fileType={} yearMonth={} time={}",
                     fileName, fileType, yearMonth, fileStart);
             switch (fileData) {
-                case TextData text -> textGenerateService.generate(fileType, text, temporary);
+                case TextData text -> {
+                    textGenerateService.generate(fileType, text, temporary);
+                }
                 case ImageGenerateParams image -> {
                     var references = resolveReferenceImages(image.referenceImageIndexes(), attachments);
                     imageGenerateService.generate(image, references, temporary);
+                }
+                case DocumentData documentData -> {
+                    documentGenerateService.generate(fileType, documentData, temporary);
                 }
             }
             log.info("文件生成完成 file={} fileType={} durationMs={}",
@@ -79,6 +85,12 @@ public class FileGenerationService {
         } catch (IOException e) {
             log.error("生成文件失败 fileType={}", fileType, e);
             throw new BusinessException(ResultCode.INTERNAL_SERVER_ERROR, "生成文件失败");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException(
+                    ResultCode.INTERNAL_SERVER_ERROR,
+                    "文件生成被中断"
+            );
         } finally {
             // 保存成功时文件通常已被移走，生成或保存失败时清理残留文件。
             if (temporary != null) {
@@ -98,6 +110,7 @@ public class FileGenerationService {
         boolean matches = switch (data) {
             case TextData text -> TEXT_TYPES.contains(fileType);
             case ImageGenerateParams image -> fileType == FileType.PNG;
+            case DocumentData doc -> DOCUMENT_TYPES.contains(fileType);
         };
         if (!matches) {
             throw new BusinessException(ResultCode.BAD_REQUEST, "文件类型与生成参数不匹配");

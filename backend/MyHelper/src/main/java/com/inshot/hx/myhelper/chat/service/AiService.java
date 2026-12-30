@@ -75,6 +75,7 @@ public class AiService {
         this.timeTools = timeTools;
         this.fileTools = List.copyOf(fileTools);
         this.systemPromptTokens = contextBudget.estimateMessage(chatPrompts.system());
+        log.info("Tools available: {}, {}", this.timeTools, this.fileTools);
     }
 
     public AiResponse chatWithoutHistory(String message) {
