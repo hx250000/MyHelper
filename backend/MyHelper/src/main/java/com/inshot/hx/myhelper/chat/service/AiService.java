@@ -69,7 +69,7 @@ public class AiService {
         // 参考资料已由 ChatContextService 检索，避免使用带检索 Advisor 的 ragChatClient。
         this.chatClient = ChatClient.create(chatModel);
         var options = chatModel.getOptions();
-        this.modelName = options == null ? null : options.getModel();
+        this.modelName = options.getModel();
         this.contextBudget = contextBudget;
         this.chatPrompts = chatPrompts;
         this.timeTools = timeTools;
@@ -252,7 +252,9 @@ public class AiService {
             if ("chat".equals(operation)) {
                 request.tools(timeTools);
                 if (tools != null && !fileTools.isEmpty()) {
-                    request.tools(fileTools.toArray()).toolContext(tools.asMap());
+                    request
+                            .tools(fileTools.toArray())
+                            .toolContext(tools.asMap());
                 }
             }
             return request.call().chatResponse();
