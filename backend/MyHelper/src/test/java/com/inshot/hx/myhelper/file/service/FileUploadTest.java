@@ -97,4 +97,22 @@ class FileUploadTest {
             assertFalse(paths.anyMatch(p -> p.toString().endsWith(".part")));
         }
     }
+
+    @Test
+    void generatedFileIsMovedToOutputAndPersistedAsGenerated() throws IOException {
+        var owner = users.saveAndFlush(new User("generated-owner", "生成者"));
+        Path source = root.resolve("generated-source.md");
+        Files.writeString(source, "# title\n\nbody");
+
+        var response = service.saveGeneratedFile(owner.getId(), "travel-plan.md", FileType.MD, source);
+        var stored = files.findAll().stream()
+                .filter(file -> file.getFileId().equals(response.fileId()))
+                .findFirst().orElseThrow();
+
+        assertEquals(FileSource.GENERATED, stored.getSource());
+        assertEquals(FileStatus.READY, stored.getStatus());
+        assertTrue(stored.getStorageKey().startsWith("output/"));
+        assertFalse(Files.exists(source));
+        assertEquals("# title\n\nbody", Files.readString(root.resolve(stored.getStorageKey())));
+    }
 }

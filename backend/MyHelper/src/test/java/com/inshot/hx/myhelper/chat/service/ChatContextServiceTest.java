@@ -66,7 +66,7 @@ class ChatContextServiceTest {
     @BeforeEach
     void configureModel() {
         when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().model("test-model").build());
-        aiService = new AiService(model, new ChatContextBudget(8192), new ChatPrompts(), new TimeTools());
+        aiService = new AiService(model, new ChatContextBudget(8192), new ChatPrompts(), new TimeTools(), List.of());
     }
 
     @Test
@@ -183,7 +183,7 @@ class ChatContextServiceTest {
         assertEquals(previous.getLast().content(), prompt.get(30).getText());
         assertEquals(QUESTION, prompt.getLast().getText());
         assertTrue(response.references().isEmpty());
-        verify(messages).saveAssistantMessage(USER_ID, CONVERSATION_ID, USER_MESSAGE.id(), REPLY, null, 0, List.of());
+        verify(messages).saveAssistantMessage(USER_ID, CONVERSATION_ID, USER_MESSAGE.id(), REPLY, null, 0, List.of(), List.of());
     }
 
     @Test
@@ -206,7 +206,7 @@ class ChatContextServiceTest {
 
     private ChatService chat() {
         when(messages.saveUserMessage(USER_ID, CONVERSATION_ID, QUESTION, List.of())).thenReturn(USER_MESSAGE);
-        when(messages.saveAssistantMessage(eq(USER_ID), eq(CONVERSATION_ID), eq(1L), eq(REPLY), isNull(), eq(0), any()))
+        when(messages.saveAssistantMessage(eq(USER_ID), eq(CONVERSATION_ID), eq(1L), eq(REPLY), isNull(), eq(0), any(), any()))
                 .thenReturn(new MessageResponse(2L, CONVERSATION_ID, "assistant", REPLY, 2L,
                         MessageStatus.COMPLETED, null, 0, null, null, List.of(), List.of()));
         when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(REPLY)))));

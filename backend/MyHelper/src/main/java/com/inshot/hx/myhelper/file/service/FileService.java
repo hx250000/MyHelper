@@ -10,17 +10,16 @@ import com.inshot.hx.myhelper.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.FileSystemResource;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.time.YearMonth;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -52,7 +51,7 @@ public class FileService {
         }
         FileType type = resolveType(name, file.getContentType());
         var user = userRepository.findById(userId).orElseThrow(() -> new BusinessException(ResultCode.UNAUTHORIZED));
-        var stored = new StoredFile(user, name, fileStorageService.uploadKey(type), type, type.getMimeType(),
+        var stored = new StoredFile(user, name, fileStorageService.fileKey(type, FileSource.UPLOAD), type, type.getMimeType(),
                 file.getSize(), FileSource.UPLOAD);
         fileStorageService.save(file, stored);
         stored.markReady();
@@ -83,6 +82,46 @@ public class FileService {
         }
 
         return fileIds;
+    }
+
+    /** 保存生成器产出的文件并登记为当前用户的 GENERATED 文件。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public UploadFileResponse saveGeneratedFile(String userId, String originalName,
+                                                FileType fileType, Path generatedPath) {
+        if (!StringUtils.hasText(userId)) {
+            throw new BusinessException(ResultCode.UNAUTHORIZED);
+        }
+        String name = normalizeGeneratedName(originalName);
+        if (fileType == null || !SUPPORTED_FILE_TYPES.contains(fileType)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "不支持的生成文件类型");
+        }
+        if (generatedPath == null || !Files.isRegularFile(generatedPath, LinkOption.NOFOLLOW_LINKS)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "生成文件不存在");
+        }
+        long size;
+        try {
+            size = Files.size(generatedPath);
+        } catch (IOException e) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "无法读取生成文件");
+        }
+        if (size <= 0) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "生成文件不能为空");
+        }
+
+        var user = userRepository.findById(userId)
+                .orElseThrow(() -> new BusinessException(ResultCode.UNAUTHORIZED));
+        var stored = new StoredFile(user, name, fileStorageService.fileKey(fileType, FileSource.GENERATED),
+                fileType, fileType.getMimeType(), size, FileSource.GENERATED);
+        fileStorageService.saveGenerated(generatedPath, stored);
+        stored.markReady();
+        try {
+            storedFileRepository.saveAndFlush(stored);
+        } catch (RuntimeException failure) {
+            fileStorageService.discard(stored, failure);
+            throw failure;
+        }
+        return new UploadFileResponse(stored.getFileId(), name, fileType, stored.getMimeType(),
+                stored.getFileSize(), stored.getStatus());
     }
 
     public List<FileResource> getFileResources(
@@ -202,6 +241,18 @@ public class FileService {
             throw new BusinessException(ResultCode.BAD_REQUEST, "文件类型与扩展名不匹配");
         }
         return type;
+    }
+
+    private static String normalizeGeneratedName(String originalName) {
+        if (!StringUtils.hasText(originalName)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "生成文件名不能为空");
+        }
+        String name = originalName.substring(Math.max(originalName.lastIndexOf('/'),
+                originalName.lastIndexOf('\\')) + 1).strip();
+        if (name.isBlank() || name.length() > 255 || name.chars().anyMatch(Character::isISOControl)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "生成文件名不合法");
+        }
+        return name;
     }
 
 

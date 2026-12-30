@@ -2,6 +2,7 @@ package com.inshot.hx.myhelper.file.service;
 
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.file.persistence.FileSource;
 import com.inshot.hx.myhelper.file.persistence.FileType;
 import com.inshot.hx.myhelper.file.persistence.StoredFile;
 import com.inshot.hx.myhelper.file.persistence.SupportedType;
@@ -46,7 +47,9 @@ public class FileStorageService {
         this.uploadDir = this.root.resolve(uploadDir).normalize();
         this.outputDir = this.root.resolve(outputDir).normalize();
         this.tempDir = this.root.resolve(tempDir).normalize();
-        if (!this.uploadDir.startsWith(this.root) || !this.tempDir.startsWith(this.root)) {
+        if (!this.uploadDir.startsWith(this.root)
+                || !this.outputDir.startsWith(this.root)
+                || !this.tempDir.startsWith(this.root)) {
             throw new IllegalArgumentException("文件目录必须位于存储根目录内");
         }
         this.maxBytes = maxSize.toBytes();
@@ -87,9 +90,12 @@ public class FileStorageService {
         }
     }
 
-    String uploadKey(FileType type) {
+    String fileKey(FileType type, FileSource source) {
         YearMonth now = YearMonth.now();
-        Path directory = uploadDir.resolve(String.valueOf(now.getYear())).resolve(String.valueOf(now.getMonthValue()));
+        Path directory = switch (source){
+            case UPLOAD -> uploadDir.resolve(String.valueOf(now.getYear())).resolve(String.valueOf(now.getMonthValue()));
+            case GENERATED -> outputDir.resolve(String.valueOf(now.getYear())).resolve(String.valueOf(now.getMonthValue()));
+        };
         Path target = directory.resolve(UUID.randomUUID() + "." + type.name().toLowerCase(Locale.ROOT));
         return root.relativize(target).toString().replace('\\', '/');
     }
@@ -124,10 +130,41 @@ public class FileStorageService {
         }
     }
 
+    /** 将生成器产出的文件移动到正式输出目录，并校验文件仍在存储根目录内。 */
+    void saveGenerated(Path source, StoredFile stored) {
+        if (source == null || stored == null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "生成文件不能为空");
+        }
+        Path input = source.toAbsolutePath().normalize();
+        Path target = root.resolve(stored.getStorageKey()).normalize();
+        if (!Files.isRegularFile(input, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isReadable(input)
+                || !target.startsWith(outputDir)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "生成文件路径不合法");
+        }
+        try {
+            long size = Files.size(input);
+            if (size <= 0 || size != stored.getFileSize() || !matchesFormat(input, stored.getFileType())) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "生成文件内容无效");
+            }
+            Files.createDirectories(target.getParent());
+            if (!input.equals(target)) {
+                try {
+                    Files.move(input, target);
+                } catch (IOException moveFailure) {
+                    Files.copy(input, target);
+                    Files.delete(input);
+                }
+            }
+        } catch (IOException e) {
+            log.error("生成文件写入失败 fileId={}", stored.getFileId(), e);
+            throw new BusinessException(ResultCode.INTERNAL_SERVER_ERROR, "生成文件保存失败");
+        }
+    }
 
 
 
-    /** 仅用于本次上传的元数据未能入库时补偿，消息发送失败不调用。 */
+    /** 元数据未能入库时删除已经落盘的文件。 */
     void discard(StoredFile stored, RuntimeException failure) {
         try {
             Files.deleteIfExists(root.resolve(stored.getStorageKey()));

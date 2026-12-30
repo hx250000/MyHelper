@@ -32,7 +32,7 @@
 | 定义 | 数据流向 | 携带的数据 |
 | --- | --- | --- |
 | [`SendMessageCommand`](../src/main/java/com/inshot/hx/myhelper/chat/service/dto/SendMessageCommand.java) | `ChatController.send` → `ChatService.sendMessage` | `userId` 来自认证上下文，`conversationId`、`content`、`fileIds` 来自请求体 |
-| [`ChatContext`](../src/main/java/com/inshot/hx/myhelper/chat/service/dto/ChatContext.java) | `ChatContextService.prepare` → `ChatService.processMessage`，后者拆成三项传给 `AiService.chat` | `dialogueHistory`、`knowledge`、`historyReferences` |
+| [`ChatContext`](../src/main/java/com/inshot/hx/myhelper/chat/service/dto/ChatContext.java) | `ChatContextService.prepare` → `ChatService.processMessage` → `AiService.chat` | `dialogueHistory`、`knowledge`、`historyReferences` |
 | [`HistorySelection`](../src/main/java/com/inshot/hx/myhelper/chat/service/dto/HistorySelection.java) | `ChatContextBudget.fitHistory` → `AiService.chat` | `messages`（Spring AI 消息）、`estimatedTokens` |
 | [`ParsedMarkdown`](../src/main/java/com/inshot/hx/myhelper/dto/knowledge/ParsedMarkdown.java) | `InternalKnowledgeService.parseMarkdown` → `PersistentKnowledgeService.indexMarkdown` | `filename`、`original`、`chunks` |
 | [`IndexedChunk`](../src/main/java/com/inshot/hx/myhelper/dto/knowledge/IndexedChunk.java) | `PersistentKnowledgeService.indexMarkdown` → `KnowledgeStorageService.replaceDocument`，按列表传入 | `number`、`title`、`text`、`embedding`（字节数组） |
@@ -41,7 +41,7 @@
 
 | 类型 | 数据流向 |
 | --- | --- |
-| [`ChatResult`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/ChatResult.java) | `AiService.chat` → `ChatService.processMessage`，封装 `AiResponse` 和引用列表。当前定义在 `chat/api/dto`，用于服务间传递。 |
+| [`ChatResult`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/ChatResult.java) | `AiService.chat` → `ChatService.processMessage`，包含 `response`、`references` 和本轮文件工具登记的 `generatedFileIds`。后端将文件 ID 传给 `MessageService.saveAssistantMessage`，前端通过 `assistantMessage.attachments` 获取附件。 |
 | [`AiResponse`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/AiResponse.java) | `AiService.chatWithoutHistory` → `AiController`，正式聊天中随 `ChatResult` 传给 `ChatService`。 |
 | [`KnowledgeReference`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/KnowledgeReference.java) | `AiService` → `ChatResult.references` → `ChatService` → `SendMessageResponse.references`。保存消息时只传去重后的来源名。 |
 | [`MessageAttachment`](../src/main/java/com/inshot/hx/myhelper/chat/api/dto/MessageAttachment.java) | `MessageAttachmentService` → `MessageResponse.attachments`，按消息返回有序的附件元数据。 |

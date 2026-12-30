@@ -7,6 +7,7 @@ import com.inshot.hx.myhelper.chat.service.dto.SendMessageCommand;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.file.service.FileService;
+import com.inshot.hx.myhelper.tools.ChatToolContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -69,19 +70,14 @@ public class ChatService {
         MessageResponse userMessage = messageService.saveUserMessage(userId, conversationId, userContent, fileIds);
         // 准备历史消息和知识库
         var context = chatContextService.prepare(userId, userMessage);
-        // 重新获取文件资源
-        var resources = fileService.getFileResources(
-                userId,
-                fileIds
-        );
-        // 对话
-        var chatResult = aiService.chat(conversationId, context.dialogueHistory(), userContent, resources,
-                context.knowledge(), context.historyReferences());
+        var tools = new ChatToolContext(userId, conversationId, fileService.getFileResources(userId, fileIds));
+        var chatResult = aiService.chat(userContent, context, tools);
         var aiResponse = chatResult.response();
         var referenceSources = chatResult.references().stream().map(KnowledgeReference::source).distinct().toList();
         var assistantMessage = messageService.saveAssistantMessage(userId, conversationId, userMessage.id(),
                 aiResponse.reply(), aiResponse.model(),
-                aiResponse.usage() == null ? 0 : aiResponse.usage().completionTokens(), referenceSources);
+                aiResponse.usage() == null ? 0 : aiResponse.usage().completionTokens(), referenceSources,
+                chatResult.generatedFileIds());
         log.info("对话{}已完成AI回复，回复ID={}", conversationId, assistantMessage.id());
         boolean titlePending = titleService.enqueue(userMessage, assistantMessage);
         return new SendMessageResponse(userMessage, assistantMessage, chatResult.references(), null, titlePending);

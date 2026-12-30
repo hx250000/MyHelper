@@ -5,12 +5,15 @@ import com.inshot.hx.myhelper.chat.api.dto.AiResponse;
 import com.inshot.hx.myhelper.chat.api.dto.ChatResult;
 import com.inshot.hx.myhelper.chat.api.dto.KnowledgeReference;
 import com.inshot.hx.myhelper.chat.api.dto.MessageResponse;
+import com.inshot.hx.myhelper.chat.service.dto.ChatContext;
 import com.inshot.hx.myhelper.chat.service.dto.HistorySelection;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
 import com.inshot.hx.myhelper.entity.KnowledgeMetadata;
 import com.inshot.hx.myhelper.file.api.dto.FileResource;
 import com.inshot.hx.myhelper.service.MarkdownChunker;
+import com.inshot.hx.myhelper.tools.ChatToolContext;
+import com.inshot.hx.myhelper.tools.FileGenerationTool;
 import com.inshot.hx.myhelper.tools.TimeTools;
 import com.openai.errors.OpenAIInvalidDataException;
 import com.openai.errors.OpenAIIoException;
@@ -58,9 +61,11 @@ public class AiService {
     private final ChatContextBudget contextBudget;
     private final ChatPrompts chatPrompts;
     private final TimeTools timeTools;
+    private final List<FileGenerationTool> fileTools;
     private final int systemPromptTokens;
 
-    AiService(ChatModel chatModel, ChatContextBudget contextBudget, ChatPrompts chatPrompts, TimeTools timeTools) {
+    AiService(ChatModel chatModel, ChatContextBudget contextBudget, ChatPrompts chatPrompts, TimeTools timeTools,
+              List<FileGenerationTool> fileTools) {
         // 参考资料已由 ChatContextService 检索，避免使用带检索 Advisor 的 ragChatClient。
         this.chatClient = ChatClient.create(chatModel);
         var options = chatModel.getOptions();
@@ -68,6 +73,7 @@ public class AiService {
         this.contextBudget = contextBudget;
         this.chatPrompts = chatPrompts;
         this.timeTools = timeTools;
+        this.fileTools = List.copyOf(fileTools);
         this.systemPromptTokens = contextBudget.estimateMessage(chatPrompts.system());
     }
 
@@ -89,7 +95,7 @@ public class AiService {
         long startedAt = System.nanoTime();
         ChatResponse response;
         try {
-            response = invokeModel("title", conversationId, prompt, startedAt);
+            response = invokeModel("title", conversationId, prompt, startedAt, null);
         } catch (RuntimeException exception) {
             // invokeModel 已记录上游错误；标题不可用不影响正文。
             return null;
@@ -131,12 +137,18 @@ public class AiService {
     // history为保留的最近几轮对话，historyReferences 是语义检索出的较早对话，knowledge 是知识库检索出的参考资料
     public ChatResult chat(List<MessageResponse> history, String message, List<FileResource> files, List<Document> knowledge,
                            List<Document> historyReferences) {
-        return chat(null, history, message, files, knowledge, historyReferences);
+        var context = new ChatContext(history, knowledge, historyReferences);
+        return chat(message, context, files == null ? List.of() : List.copyOf(files), null);
     }
 
-    ChatResult chat(Long conversationId, List<MessageResponse> history, String message, List<FileResource> files, List<Document> knowledge,
-                    List<Document> historyReferences) {
-        List<FileResource> attachments = files == null ? List.of() : List.copyOf(files);
+    ChatResult chat(String message, ChatContext context, ChatToolContext tools) {
+        return chat(message, context, tools.attachments(), tools);
+    }
+
+    private ChatResult chat(String message, ChatContext context, List<FileResource> attachments, ChatToolContext tools) {
+        var history = context.dialogueHistory();
+        var knowledge = context.knowledge();
+        var historyReferences = context.historyReferences();
         String question = buildAttachmentPrompt(message, attachments);
         int questionTokens = validateQuestion(message, question);
         CurrentMessage current = buildCurrentMessage(question, questionTokens, knowledge, historyReferences);
@@ -156,15 +168,17 @@ public class AiService {
                 Math.max(0, current.tokens() - questionTokens - current.historyTokens()),
                 history.size(), selectedHistory.messages().size(), historyReferences.size(),
                 current.includedHistory(), knowledge.size(), current.includedChunks());
-        var response = callModel(conversationId, new Prompt(messages), estimates);
-        return new ChatResult(response, current.references());
+        var response = callModel(new Prompt(messages), estimates, tools);
+        return tools == null ? new ChatResult(response, current.references())
+                : new ChatResult(response, current.references(), tools.generatedFileIds());
     }
 
-    private AiResponse callModel(Long conversationId, Prompt prompt, PromptEstimates estimates) {
+    private AiResponse callModel(Prompt prompt, PromptEstimates estimates, ChatToolContext tools) {
+        Long conversationId = tools == null ? null : tools.conversationId();
         long startedAt = System.nanoTime();
         ChatResponse response;
         try {
-            response = invokeModel("chat", conversationId, prompt, startedAt);
+            response = invokeModel("chat", conversationId, prompt, startedAt, tools);
         } catch (RuntimeException exception) {
             logTokenUsage("upstream_error", null, estimates, startedAt);
             throw new BusinessException(ResultCode.AI_UNAVAILABLE,
@@ -231,11 +245,15 @@ public class AiService {
         return builder.toString();
     }
 
-    private ChatResponse invokeModel(String operation, Long conversationId, Prompt prompt, long startedAt) {
+    private ChatResponse invokeModel(String operation, Long conversationId, Prompt prompt, long startedAt,
+                                     ChatToolContext tools) {
         try {
             var request = chatClient.prompt(prompt);
             if ("chat".equals(operation)) {
                 request.tools(timeTools);
+                if (tools != null && !fileTools.isEmpty()) {
+                    request.tools(fileTools.toArray()).toolContext(tools.asMap());
+                }
             }
             return request.call().chatResponse();
         } catch (RuntimeException exception) {

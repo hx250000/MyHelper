@@ -4,8 +4,10 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import com.google.genai.errors.ClientException;
 import com.google.genai.errors.ServerException;
+import com.inshot.hx.myhelper.chat.service.dto.ChatContext;
 import com.inshot.hx.myhelper.common.api.ResultCode;
 import com.inshot.hx.myhelper.common.exception.BusinessException;
+import com.inshot.hx.myhelper.tools.ChatToolContext;
 import com.inshot.hx.myhelper.tools.TimeTools;
 import com.openai.core.http.Headers;
 import com.openai.errors.InternalServerException;
@@ -57,7 +59,7 @@ class AiServiceLoggingTest {
         // 其他 Spring 测试可能已从开发者的 .env 加载 DEBUG，显式隔离两种日志级别。
         googleLogger.setLevel(Level.INFO);
         when(model.getOptions()).thenReturn(OpenAiChatOptions.builder().model("test-model").build());
-        service = new AiService(model, new ChatContextBudget(8192), new ChatPrompts(), new TimeTools());
+        service = new AiService(model, new ChatContextBudget(8192), new ChatPrompts(), new TimeTools(), List.of());
     }
 
     @AfterEach
@@ -71,7 +73,8 @@ class AiServiceLoggingTest {
         when(model.call(any(Prompt.class))).thenThrow(failure);
 
         var error = assertThrows(BusinessException.class,
-                () -> service.chat(75L, List.of(), PRIVATE_QUESTION, List.of(), List.of(), List.of()));
+                () -> service.chat(PRIVATE_QUESTION, new ChatContext(List.of(), List.of(), List.of()),
+                        new ChatToolContext("user-a", 75L, List.of())));
 
         assertEquals(ResultCode.AI_UNAVAILABLE, error.getResultCode());
         assertThat(output.getAll())

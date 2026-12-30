@@ -16,6 +16,8 @@ import com.inshot.hx.myhelper.file.persistence.StoredFile;
 import com.inshot.hx.myhelper.file.persistence.StoredFileRepository;
 import com.inshot.hx.myhelper.repository.UserRepository;
 import com.inshot.hx.myhelper.service.InternalKnowledgeService;
+import com.inshot.hx.myhelper.tools.ChatToolContext;
+import com.inshot.hx.myhelper.tools.FileGenerationTool;
 import io.qdrant.client.QdrantClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,13 +35,16 @@ import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -92,6 +97,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.ai.openai.base-url=http://localhost:9999/v1/",
         "spring.ai.openai.chat.model=test-model"
 })
+@Import(MyHelperApplicationTests.TestFileTool.class)
 class MyHelperApplicationTests {
 
     @TempDir
@@ -193,6 +199,10 @@ class MyHelperApplicationTests {
         verify(model).call(sent.capture());
         assertEquals(2, sent.getValue().getInstructions().size());
         assertEquals("解释 {name} 和 {{value}}", sent.getValue().getInstructions().getLast().getText());
+        var options = assertInstanceOf(OpenAiChatOptions.class, sent.getValue().getOptions());
+        assertThat(options.getToolContext()).isNullOrEmpty();
+        assertThat(options.getToolCallbacks()).extracting(callback -> callback.getToolDefinition().name())
+                .doesNotContain("exportFiles");
     }
 
     @ParameterizedTest
@@ -422,6 +432,54 @@ class MyHelperApplicationTests {
         verify(model, never()).call(any(Prompt.class));
     }
 
+    /** 测试工具只创建文件元数据，走真实的 Spring AI 工具调度和消息关联。 */
+    static class TestFileTool implements FileGenerationTool {
+        @Autowired UserRepository users;
+        @Autowired StoredFileRepository files;
+
+        @Tool(description = "登记测试生成的文件")
+        public String exportFiles(ToolContext context) {
+            var chat = ChatToolContext.from(context);
+            var owner = users.findById(chat.userId()).orElseThrow();
+            var original = chat.attachments().getFirst().originalName();
+            UUID report = save(owner, "报告-" + original);
+            chat.addGeneratedFile(report);
+            chat.addGeneratedFile(save(owner, "摘要-" + original));
+            chat.addGeneratedFile(report);
+            return "成功";
+        }
+
+        private UUID save(User owner, String name) {
+            var file = new StoredFile(owner, name, UUID.randomUUID().toString(), FileType.PDF,
+                    "application/pdf", 100, FileSource.GENERATED);
+            file.markReady();
+            return files.saveAndFlush(file).getFileId();
+        }
+    }
+
+    @Test
+    void fileToolOutputsAreBoundOnlyToTheCurrentReply() throws Exception {
+        var request = newChatRequest("tool-files");
+        var user = request.userId();
+        var id = request.conversationId();
+        conversationTitles.renameTitleManually(id, user, "文件测试");
+        var input = readyFile(user, "原稿.pdf", FileSource.UPLOAD);
+        Files.writeString(storageRoot.resolve(input.getStorageKey()), "%PDF-A");
+        var call = new AssistantMessage.ToolCall("export-1", "function", "exportFiles", "{}");
+        var toolRequest = AssistantMessage.builder().content("").toolCalls(List.of(call)).build();
+        when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(new Generation(toolRequest))),
+                modelReply("已完成导出"), modelReply("下一轮"));
+
+        var reply = chatService.sendMessage(new SendMessageCommand(user, id, "导出", List.of(input.getFileId())))
+                .assistantMessage();
+        assertEquals("已完成导出", reply.content());
+        assertThat(reply.attachments()).extracting(file -> file.originalName())
+                .containsExactly("报告-原稿.pdf", "摘要-原稿.pdf");
+        assertThat(reply.attachments()).allMatch(file -> file.relationType() == FileRelationType.OUTPUT);
+        assertEquals(reply.attachments(), messages.getHistoryForUser(user, id).getLast().attachments());
+        assertTrue(chatService.sendMessage(request).assistantMessage().attachments().isEmpty());
+    }
+
     @Test
     void generatedOutputCanBeReusedAsInputWhileKeepingBothLinks() {
         var request = newChatRequest("files-reuse");
@@ -603,6 +661,7 @@ class MyHelperApplicationTests {
         var titleRequest = requests.get(1);
         var titleOptions = assertInstanceOf(OpenAiChatOptions.class, titleRequest.getOptions());
         assertThat(titleOptions.getToolCallbacks()).isNullOrEmpty();
+        assertThat(titleOptions.getToolContext()).isNullOrEmpty();
         assertEquals(MODEL_OPTIONS.getModel(), titleOptions.getModel());
         assertEquals(MODEL_OPTIONS.getBaseUrl(), titleOptions.getBaseUrl());
         assertEquals(256, titleOptions.getMaxTokens());

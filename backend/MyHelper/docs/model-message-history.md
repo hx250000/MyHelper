@@ -29,7 +29,8 @@
 正式聊天由 `ChatService` 调用完整入口：
 
 ```java
-aiService.chat(conversationId, dialogueHistory, question, files, knowledge, historyReferences);
+var tools = new ChatToolContext(userId, conversationId, fileService.getFileResources(userId, fileIds));
+var chatResult = aiService.chat(userContent, context, tools);
 ```
 
 完整入口依次执行：
@@ -39,7 +40,7 @@ aiService.chat(conversationId, dialogueHistory, question, files, knowledge, hist
 3. `toModelHistory` 把近期数据库历史转换为 Spring AI 的消息类型；`ChatContextBudget.fitHistory` 再从最新的完整问答轮次开始，选出预算内的历史。
 4. 按 `SystemMessage`、选中的近期历史、当前 `UserMessage` 的顺序组装 `Prompt`。
 5. `callModel` 通过 `ChatClient` 同步取得完整的 `ChatResponse`，验证响应后转成 `AiResponse`。
-6. 返回 `ChatResult`：模型响应，以及实际纳入 prompt 且能生成来源信息的知识库引用。
+6. 返回 `ChatResult`，其中包含模型响应、实际纳入 prompt 的知识库引用和本轮工具登记的生成文件 ID。没有生成文件时，`generatedFileIds` 为空列表。
 
 `chatWithoutHistory`、`chat(history, question)` 和 `chat(history, question, knowledge)` 是方便调用的重载，最终都会转到完整入口。`chatWithoutHistory` 只返回 `AiResponse`；完整入口返回带引用的 `ChatResult`。
 
@@ -101,6 +102,14 @@ AiService 会先估算固定系统提示词的 token，并在以下阶段为它�
 - 成功时记录 token 用量，并通过 `AiResponse.from` 转成业务 DTO。
 
 `buildCurrentMessage` 返回的知识库引用只包含实际纳入 prompt、且具有有效来源元数据的文档；超预算或没有来源信息的文档不会作为引用返回。
+
+### 文件工具上下文
+
+每轮正式聊天创建独立的 [ChatToolContext](../src/main/java/com/inshot/hx/myhelper/tools/ChatToolContext.java)，保存已认证用户 ID、会话 ID 和按发送顺序排列的输入附件。实现 [FileGenerationTool](../src/main/java/com/inshot/hx/myhelper/tools/FileGenerationTool.java) 的 Spring Bean 仅在正式聊天请求中注册。无历史调试接口和自动标题请求均不注册文件工具。
+
+工具方法通过 `ChatToolContext.from(toolContext)` 读取 Spring AI 注入的上下文。文件保存成功并以 `GENERATED` 来源、`READY` 状态入库后，工具调用 `addGeneratedFile(fileId)`。后端按首次登记顺序去重，在保存助手回复时校验归属、状态和来源，建立 `OUTPUT` 关联。模型只需给出最终回复正文，文件 ID 由服务端记录。
+
+当前已接入登记和关联流程。集成测试使用测试工具登记文件元数据，生产环境尚未实现各格式生成器。
 
 ### 时间工具
 
