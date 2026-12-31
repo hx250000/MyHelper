@@ -1,13 +1,16 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import { getChatHistory, getConversations, postChat } from '../chatApi'
+import { useRoute, useRouter } from 'vue-router'
+import { getChatHistory, getConversations, postChat, uploadChatFile } from '../chatApi'
 import { getReferenceSources } from '../chatReferences'
 import ChatMarkdown from '../components/ChatMarkdown.vue'
 import { clearSavedUserId, endUserSession, getSavedUserId } from '../userSession'
 
 const router = useRouter()
+const route = useRoute()
 const defaultTitle = '新对话'
+const maxChatFiles = 5
+const maxChatFileBytes = 32 * 1024 * 1024
 const titleRefreshTimeout = 120_000
 const pendingTitles = new Map()
 let titleRefreshTimer = null
@@ -23,12 +26,18 @@ const conversations = ref([])
 const conversationId = ref(null)
 const messages = ref([])
 const draft = ref('')
+const fileIds = ref([])
+const uploadedFiles = ref([])
 const pendingMessage = ref('')
 const busy = ref(false)
+const uploadingFiles = ref(false)
 const error = ref('')
+const uploadError = ref('')
 const sidebarOpen = ref(false)
 const messagePane = ref(null)
 const composerInput = ref(null)
+const fileInput = ref(null)
+const uploadController = new AbortController()
 const newChatButton = ref(null)
 const conversationMenu = shallowRef(null)
 const menuElement = ref(null)
@@ -40,6 +49,23 @@ const actionError = ref('')
 const currentTitle = computed(
   () => conversations.value.find(({ id }) => id === conversationId.value)?.title || defaultTitle,
 )
+
+function updateConversationRoute(id) {
+  const query = { ...route.query }
+  if (id === null || id === undefined) delete query.conversationId
+  else query.conversationId = String(id)
+
+  const currentId = typeof route.query.conversationId === 'string' ? route.query.conversationId : ''
+  const nextId = id === null || id === undefined ? '' : String(id)
+  if (currentId === nextId) return Promise.resolve()
+  return router.replace({ name: 'chat', query })
+}
+
+function getRequestedConversation() {
+  const requestedId = route.query.conversationId
+  if (typeof requestedId !== 'string' || !requestedId.trim()) return null
+  return conversations.value.find(({ id }) => String(id) === requestedId.trim()) ?? null
+}
 
 watch(
   [messages, () => messages.value.length, pendingMessage],
@@ -146,6 +172,21 @@ async function openChat() {
     username.value = data.username
     canChat.value = true
     sidebarOpen.value = false
+
+    const requestedConversation = getRequestedConversation()
+    if (requestedConversation) {
+      try {
+        messages.value = await getChatHistory(requestedConversation.id)
+        conversationId.value = requestedConversation.id
+      } catch (cause) {
+        if (handleUnauthorized(cause)) return
+        error.value = `无法读取历史：${cause.message}`
+        if (cause?.status === 404) await updateConversationRoute(null)
+      }
+    } else if (route.query.conversationId) {
+      // The conversation may have been deleted in another tab or session.
+      await updateConversationRoute(null)
+    }
   } catch (cause) {
     if (handleUnauthorized(cause)) return
     error.value = `无法打开聊天：${cause.message}`
@@ -155,7 +196,7 @@ async function openChat() {
 }
 
 function startChat() {
-  if (busy.value || !canChat.value) return
+  if (busy.value || uploadingFiles.value || !canChat.value) return
   resetChat()
 }
 
@@ -163,8 +204,68 @@ function resetChat() {
   conversationId.value = null
   messages.value = []
   draft.value = ''
+  fileIds.value = []
+  uploadedFiles.value = []
   error.value = ''
+  uploadError.value = ''
   sidebarOpen.value = false
+  void updateConversationRoute(null)
+}
+
+function formatFileSize(size) {
+  if (!Number.isFinite(size) || size < 1024) return `${size || 0} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function fileDownloadUrl(fileId) {
+  return `/api/files/${encodeURIComponent(fileId)}/download`
+}
+
+async function handleFileSelection(event) {
+  const selected = [...(event.target.files ?? [])]
+  event.target.value = ''
+  if (!selected.length || busy.value || uploadingFiles.value || !canChat.value) return
+
+  const availableSlots = maxChatFiles - fileIds.value.length
+  if (availableSlots < selected.length) {
+    uploadError.value = `每条消息最多选择 ${maxChatFiles} 个文件，还可以添加 ${Math.max(availableSlots, 0)} 个。`
+    return
+  }
+
+  uploadingFiles.value = true
+  uploadError.value = ''
+  try {
+    for (const file of selected) {
+      if (file.size <= 0) throw new Error(`文件「${file.name}」不能为空`)
+      if (file.size > maxChatFileBytes) {
+        throw new Error(`文件「${file.name}」超过 32 MB 大小限制`)
+      }
+
+      const uploaded = await uploadChatFile(file, uploadController.signal)
+      const fileId = typeof uploaded?.fileId === 'string' ? uploaded.fileId.trim() : ''
+      if (!fileId) throw new Error(`文件「${file.name}」上传响应缺少 fileId`)
+      fileIds.value.push(fileId)
+      uploadedFiles.value.push({
+        fileId,
+        originalName: uploaded.originalName || file.name,
+        mimeType: uploaded.mimeType || file.type || 'application/octet-stream',
+        fileSize: uploaded.fileSize ?? file.size,
+      })
+    }
+  } catch (cause) {
+    if (!uploadController.signal.aborted && !handleUnauthorized(cause)) {
+      uploadError.value = `文件上传失败：${cause.message}`
+    }
+  } finally {
+    uploadingFiles.value = false
+  }
+}
+
+function removeUploadedFile(fileId) {
+  if (busy.value || uploadingFiles.value) return
+  fileIds.value = fileIds.value.filter((id) => id !== fileId)
+  uploadedFiles.value = uploadedFiles.value.filter((file) => file.fileId !== fileId)
 }
 
 async function openConversationMenu(event, id) {
@@ -288,15 +389,19 @@ async function submitConversationAction() {
 }
 
 async function selectChat(id) {
-  if (busy.value || !canChat.value) return
+  if (busy.value || uploadingFiles.value || !canChat.value) return
 
   busy.value = true
   error.value = ''
   try {
     messages.value = await getChatHistory(id)
     if (conversationId.value !== id) draft.value = ''
+    fileIds.value = []
+    uploadedFiles.value = []
+    uploadError.value = ''
     conversationId.value = id
     sidebarOpen.value = false
+    await updateConversationRoute(id)
   } catch (cause) {
     if (handleUnauthorized(cause)) return
     error.value = `无法读取历史：${cause.message}`
@@ -307,7 +412,7 @@ async function selectChat(id) {
 
 async function send() {
   const content = draft.value.trim()
-  if (busy.value || !canChat.value || !content) return
+  if (busy.value || uploadingFiles.value || !canChat.value || !content) return
 
   busy.value = true
   error.value = ''
@@ -317,10 +422,12 @@ async function send() {
       const conversation = await postChat('/conversation/new')
       conversationId.value = conversation.id
       conversations.value.unshift(conversation)
+      await updateConversationRoute(conversation.id)
     }
     const reply = await postChat('/chat/send', {
       conversationId: conversationId.value,
       content,
+      fileIds: [...fileIds.value],
     })
     messages.value.push(reply.userMessage, {
       ...reply.assistantMessage,
@@ -333,6 +440,9 @@ async function send() {
     }
     if (reply.conversationTitlePending) watchForTitle(conversationId.value)
     draft.value = ''
+    fileIds.value = []
+    uploadedFiles.value = []
+    uploadError.value = ''
   } catch (cause) {
     if (handleUnauthorized(cause)) return
     error.value = `未收到回复：${cause.message}`
@@ -373,6 +483,7 @@ onUnmounted(() => {
   window.removeEventListener('pointerdown', dismissMenuOnOutsidePress)
   window.removeEventListener('resize', dismissMenuOnResize)
   stopTitleRefresh()
+  uploadController.abort()
 })
 </script>
 
@@ -395,7 +506,7 @@ onUnmounted(() => {
         ref="newChatButton"
         class="chat-new"
         type="button"
-        :disabled="busy || !canChat"
+        :disabled="busy || uploadingFiles || !canChat"
         @click="startChat"
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
@@ -494,6 +605,27 @@ onUnmounted(() => {
             <div class="chat-turn-body">
               <p class="chat-turn-name">{{ message.role === 'user' ? '你' : 'MyHelper' }}</p>
               <ChatMarkdown :content="message.content" />
+              <div
+                v-if="message.attachments?.length"
+                class="chat-attachments"
+                :aria-label="message.role === 'user' ? '用户附件' : '助手附件'"
+              >
+                <a
+                  v-for="attachment in message.attachments"
+                  :key="attachment.fileId"
+                  class="chat-attachment"
+                  :href="fileDownloadUrl(attachment.fileId)"
+                  :download="attachment.originalName || undefined"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M6 3.5h8l4 4V20.5H6zM14 3.5v4h4M9 12h6M9 15.5h6" />
+                  </svg>
+                  <span class="chat-attachment-details">
+                    <strong>{{ attachment.originalName || '未命名附件' }}</strong>
+                    <small>{{ formatFileSize(attachment.fileSize) }}</small>
+                  </span>
+                </a>
+              </div>
               <details
                 v-if="message.role === 'assistant' && message.referenceSources?.length"
                 class="chat-references"
@@ -541,20 +673,66 @@ onUnmounted(() => {
       <div class="chat-footer">
         <div v-if="logoutError" class="chat-error" role="alert">{{ logoutError }}</div>
         <div v-if="error" class="chat-error" role="alert">{{ error }}</div>
-        <form class="chat-composer" @submit.prevent="send">
+        <form
+          class="chat-composer"
+          :class="{ 'chat-composer--has-files': uploadedFiles.length }"
+          @submit.prevent="send"
+        >
+          <div v-if="uploadedFiles.length" class="chat-uploaded-files" aria-label="已上传附件">
+            <span
+              v-for="file in uploadedFiles"
+              :key="file.fileId"
+              class="chat-uploaded-file"
+              :title="file.originalName"
+            >
+              <span class="chat-uploaded-file-name">{{ file.originalName }}</span>
+              <small>{{ formatFileSize(file.fileSize) }}</small>
+              <button
+                type="button"
+                :aria-label="`移除附件 ${file.originalName}`"
+                :disabled="busy || uploadingFiles"
+                @click="removeUploadedFile(file.fileId)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
           <textarea
             v-model="draft"
             ref="composerInput"
             aria-label="消息"
-            rows="2"
+            rows="1"
             :placeholder="canChat ? '给 MyHelper 发消息…' : '聊天未连接'"
             :disabled="busy || !canChat"
             @keydown.enter="handleEnter"
           ></textarea>
+          <input
+            ref="fileInput"
+            class="chat-file-input"
+            type="file"
+            multiple
+            accept=".jpg,.jpeg,.png,.webp,.txt,.md,.markdown,.csv,.html,.htm,.json,.xml,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
+            :disabled="busy || uploadingFiles || !canChat"
+            @change="handleFileSelection"
+          />
+          <button
+            class="chat-attach"
+            type="button"
+            aria-label="选择附件"
+            title="选择附件"
+            :disabled="busy || uploadingFiles || !canChat || fileIds.length >= maxChatFiles"
+            @click="fileInput?.click()"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
           <button type="submit" aria-label="发送消息" :disabled="busy || !canChat || !draft.trim()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
           </button>
         </form>
+        <p v-if="uploadingFiles" class="chat-upload-status" role="status">正在上传附件…</p>
+        <p v-else-if="uploadError" class="chat-error" role="alert">{{ uploadError }}</p>
         <p class="chat-composer-hint">
           <kbd>Enter</kbd> 发送 <span aria-hidden="true">·</span> <kbd>Shift</kbd> +
           <kbd>Enter</kbd> 换行

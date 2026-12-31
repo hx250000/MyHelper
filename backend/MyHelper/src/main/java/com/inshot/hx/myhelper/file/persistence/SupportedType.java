@@ -12,6 +12,7 @@ public class SupportedType {
             // 纯文本
             "text/plain",
             "text/markdown",
+            "text/x-markdown",
             "text/csv",
             "text/html",
 

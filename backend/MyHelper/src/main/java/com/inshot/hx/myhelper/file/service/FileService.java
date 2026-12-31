@@ -211,6 +211,7 @@ public class FileService {
     }
 
     private static FileType resolveType(String name, String contentType) {
+        log.info("file: {}, contentType: {}", name, contentType);
         int dot = name.lastIndexOf('.');
         if (dot < 1) throw new BusinessException(ResultCode.BAD_REQUEST, "缺少文件扩展名");
         String extension = name.substring(dot + 1).toUpperCase(Locale.ROOT);
@@ -229,7 +230,9 @@ public class FileService {
         boolean generic = mime.isEmpty() || mime.equals("application/octet-stream");
         boolean alias = switch (type) {
             case XML -> mime.equals("text/xml");
-            case MD, CSV, JSON -> mime.equals("text/plain");
+            case MD -> mime.equals("text/plain")
+                    || mime.equals("text/x-markdown");
+            case CSV, JSON -> mime.equals("text/plain");
             default -> false;
         };
         if (!SupportedType.getSupportedUploadedMimeTypes().contains(type.getMimeType())

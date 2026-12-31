@@ -77,7 +77,8 @@ class ChatContextServiceTest {
         aiService.chat(List.of(), QUESTION, List.of(file), List.of(PERSONAL_KNOWLEDGE), List.of(new Document("旧记录")));
 
         String text = sentPrompt().getInstructions().getLast().getText();
-        assertTrue(text.contains("1、配置 ＜标签＞.txt\n\n" + QUESTION));
+        String attachmentHeader = new ChatPrompts().attachment().stripTrailing();
+        assertTrue(text.contains(attachmentHeader + "\n1、配置 ＜标签＞.txt\n\n以下是当前问题：\n" + QUESTION));
         assertEquals(text.indexOf("＜标签＞.txt"), text.lastIndexOf("＜标签＞.txt"));
         assertTrue(text.contains("使用内网 DNS。"));
         assertTrue(text.contains("旧记录"));

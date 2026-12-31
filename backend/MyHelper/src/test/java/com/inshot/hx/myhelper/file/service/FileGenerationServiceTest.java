@@ -9,6 +9,7 @@ import com.inshot.hx.myhelper.file.api.dto.generation.ImageGenerateParams;
 import com.inshot.hx.myhelper.file.api.dto.generation.TextData;
 import com.inshot.hx.myhelper.file.persistence.FileStatus;
 import com.inshot.hx.myhelper.file.persistence.FileType;
+import com.inshot.hx.myhelper.file.service.generation.DocumentGenerateService;
 import com.inshot.hx.myhelper.file.service.generation.ImageGenerateService;
 import com.inshot.hx.myhelper.file.service.generation.TextGenerateService;
 import com.inshot.hx.myhelper.tools.ChatToolContext;
@@ -30,7 +31,8 @@ import static org.mockito.Mockito.*;
 class FileGenerationServiceTest {
     private final ImageGenerateService images = mock(ImageGenerateService.class);
     private final FileService files = mock(FileService.class);
-    private final FileGenerationService service = new FileGenerationService(new TextGenerateService(), images, files);
+    private final FileGenerationService service = new FileGenerationService(
+            new TextGenerateService(), images, mock(DocumentGenerateService.class), files);
 
     @Test
     void textToolSavesUtf8AndRegistersTheStoredFile() {
@@ -43,7 +45,7 @@ class FileGenerationServiceTest {
             return saved;
         });
 
-        new TextGenerateTool(service).generateTextFile("MD", "笔记.md", "# 笔记", new ToolContext(chat.asMap()));
+        new TextGenerateTool(service).generateTextFile("MD", "笔记.md", new TextData("# 笔记"), new ToolContext(chat.asMap()));
 
         assertEquals(List.of(saved.fileId()), chat.generatedFileIds());
         verifyNoInteractions(images);

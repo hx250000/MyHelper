@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { getChatHistory, getConversations, postChat } from '../src/chatApi.js'
+import { getChatHistory, getConversations, postChat, uploadChatFile } from '../src/chatApi.js'
 
 test('reads conversations and history with the Session cookie, without sending a user ID', async (t) => {
   const { signal } = new AbortController()
@@ -48,4 +48,32 @@ test('preserves the HTTP status so expired Sessions and forbidden actions are ha
     Response.json({ code: 40300, message: '无权访问该会话' }, { status: 403 }),
   )
   await assert.rejects(getChatHistory(42), { status: 403, message: '无权访问该会话' })
+})
+
+test('uploads a chat file with the Session cookie and write protection header', async (t) => {
+  const { signal } = new AbortController()
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      code: 0,
+      data: {
+        fileId: 'file-uuid',
+        originalName: 'notes.md',
+        mimeType: 'text/markdown',
+        fileSize: 12,
+        status: 'READY',
+      },
+    }),
+  )
+  const file = new File(['hello'], 'notes.md', { type: 'text/markdown' })
+
+  const result = await uploadChatFile(file, signal)
+  assert.equal(result.fileId, 'file-uuid')
+  const [url, options] = fetch.mock.calls[0].arguments
+  assert.equal(url, '/api/files/upload')
+  assert.equal(options.method, 'POST')
+  assert.equal(options.signal, signal)
+  assert.equal(options.credentials, 'same-origin')
+  assert.deepEqual(options.headers, { 'X-Requested-With': 'XMLHttpRequest' })
+  assert.ok(options.body instanceof FormData)
+  assert.equal(options.body.get('file').name, 'notes.md')
 })

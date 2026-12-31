@@ -54,3 +54,13 @@ export function getChatHistory(conversationId) {
 export function postChat(path, body) {
   return postJson(path, body, undefined, { ...PROTECTED_WRITE_HEADERS })
 }
+
+export function uploadChatFile(file, signal) {
+  const body = new FormData()
+  body.set('file', file)
+  return requestProtectedWrite('/files/upload', {
+    method: 'POST',
+    body,
+    signal,
+  })
+}

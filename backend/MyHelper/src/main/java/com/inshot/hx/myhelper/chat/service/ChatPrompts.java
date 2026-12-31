@@ -17,6 +17,7 @@ class ChatPrompts {
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([^{}]*)}}");
 
     private final String system = load("system.txt", Set.of());
+    private final String attachment = load("attachment.txt", Set.of());
     private final String currentQuestion = load("current-question.txt", Set.of("question", "knowledgeSection", "historySection"));
     private final String knowledgeReferences = load("knowledge-references.txt", Set.of("content"));
     private final String relatedHistory = load("related-history.txt", Set.of("content"));
@@ -25,6 +26,10 @@ class ChatPrompts {
 
     String system() {
         return system;
+    }
+
+    String attachment() {
+        return attachment;
     }
 
     String titleSystem() {

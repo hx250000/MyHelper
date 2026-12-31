@@ -8,7 +8,7 @@
 
 1. 聊天页向 `POST /api/chat/send` 提交 `conversationId`、`content`；会话拦截器先从 Session 取得 `userId` 并校验写请求保护头，再由 `ChatController` 把服务端身份和请求内容传给 `ChatService`。
 2. `ChatService` 检查会话 ID，再由 `ConversationService` 校验会话归属并在短事务内原子地将 `conversation.busy` 设为 `true`；同一会话已在生成回复时返回 `409`。问题内容和输入 Token 预算校验通过后，`MessageService` 在另一个短事务中锁定会话行、分配消息序号并保存本轮问题。
-3. `ChatContextService` 以问题的序号为独占截止点，读取同会话已完成的问答。有 embedding 时最多读取 50 轮，最近 1 轮作为对话消息，其余轮次参与语义检索；没有 embedding 时取最近 15 轮作为对话历史候选。知识库开启时，用当前问题分别检索 Qdrant 公共库和该用户的个人库，合并结果后交给 `AiService`，个人片段排在公共片段之前。MySQL 知识库不参与这条聊天链路。
+3. `ChatContextService` 以问题的序号为独占截止点，读取同会话已完成的问答。普通提问有 embedding 时最多读取 50 轮，最近 1 轮作为对话消息，其余轮次参与语义检索；没有 embedding 时取最近 15 轮作为对话历史候选。知识库开启时，用当前问题分别检索 Qdrant 公共库和该用户的个人库，合并结果后交给 `AiService`，个人片段排在公共片段之前。MySQL 知识库不参与这条聊天链路。
 4. `AiService` 把近期问答、语义命中的旧问答、知识片段和当前问题按预算组织成 Prompt，在数据库事务外同步调用模型。旧问答的语义命中是参考资料，不作为新的对话轮次。
 5. `MessageService` 在另一个短事务中保存 AI 回复并关联本轮问题。对仍用默认标题的会话，首个完整问答保存后只提交后台标题任务，不等模型生成标题。接口返回两条消息、实际进入 Prompt 的知识出处及 `conversationTitlePending`（是否已入队），旧字段 `conversationTitle` 保留为 `null`。若问题落库后回复生成失败，问题不会回滚；请求正常结束或抛出异常时，`ChatService` 都会在短事务中把 `conversation.busy` 恢复为 `false`。
 
@@ -19,6 +19,14 @@
 知识库引用中实际纳入模型输入的文件名会去重后随助手回复持久化，发送结果和历史读取都可通过 `referenceSources` 展示。它不是可跳转的片段引用；后续替换或删除文档也不会改写旧回复中记录的文件名。
 
 聊天端点为 DeepSeek 官方 `api.deepseek.com` 时，共享聊天模型为正文、调试聊天和后台标题请求发送 `thinking: {"type": "disabled"}`。切换到其他供应商时不自动发送此 DeepSeek 专用字段；embedding 配置不变。
+
+## 整理当前对话
+
+正式聊天中，`ChatContextService` 按常用表达识别会话整理请求，例如“整理当前对话记录”“我们之前聊了些什么？”和“整理本次对话的历史记录写入 test.txt”。识别后跳过历史语义检索和知识库检索。询问如何导出、总结附件中的对话或明确要求结合知识库时仍按普通提问处理。识别基于规则，未匹配的说法沿用普通聊天逻辑。
+
+`MessageService.getReviewHistory` 沿用会话权限、回复关联和截止序号校验，最多检查最近 100 轮候选问答。按时间提供已完成的问答和可用附件名，不重新上传历史文件。当前整理请求只作为最后一条用户消息发送。直接回复和写入文件使用相同的历史范围。
+
+`ChatContextBudget.fitReview` 优先保留全文。预算不足时，长消息改为带有 `…[节选]…` 标记的首尾片段，尽量覆盖不同话题。仍放不下时只保留能容纳的最近问答。系统提示中写入实际提供的轮数，要求说明节选或未覆盖的记录。原始消息保持不变。
 
 ## AiService 内部流程
 
@@ -63,6 +71,7 @@ var chatResult = aiService.chat(userContent, context, tools);
 提示词位于 [`src/main/resources/prompts/chat/`](../src/main/resources/prompts/chat/)，随 JAR 打包：
 
 - `system.txt`：助手角色、回答规则和资料的信任边界。
+- `history-review.txt` 用于整理当前会话，保留 `{{rounds}}` 和 `{{scope}}` 各一次。
 - `current-question.txt`：带参考资料时的当前问题模板，保留 `{{question}}`、`{{knowledgeSection}}`、`{{historySection}}` 各一次。
 - `knowledge-references.txt`、`related-history.txt`：各自的参考资料模板，分别保留 `{{content}}` 一次；没有对应资料时不渲染该段。
 - `title-system.txt`、`title-turn.txt`：首轮标题的生成规则和问答模板；后者保留 `{{question}}`、`{{answer}}` 各一次。
@@ -187,12 +196,13 @@ ALTER TABLE message ADD CONSTRAINT fk_message_reply_to
 模型调用前按估算 token 数裁剪候选历史。`CHAT_MAX_INPUT_TOKENS` 默认为 `8192`，
 由应用和部署者按实际模型调整，需为回复、估算误差及协议开销留出余量。
 本地估算器用的分词规则不一定与上游模型一致，不是模型的精确计数，也不会修改模型输出上限。
+含媒体附件或实际生成文件的请求不参与后续文本预算校准，以免将文件开销计入每条历史消息。
 估算初始按 105% 计入余量；若响应提供的 `promptTokens` 高于该次估算，当前应用实例会据此提高后续估算比例，
 并额外保留 2% 余量。校准只上调、不下调，重启后恢复初始比例；未提供实际用量时只使用初始余量。
 
 - 优先保留完整的本次问题和 system prompt。二者合计超限时返回 `400`，正式聊天不会先保存消息；调试入口同样校验。
 - 检索参考按类别分配预算：语义历史参考最多 512 tokens，知识库资料最多 1024 tokens；系统提示词的估算值先从总输入预算中预留。
-- 从最新历史往前按完整问答占用预算，第一轮放不下就停止，不跨越它拼接更旧的轮次。
+- 普通提问从最新历史往前按完整问答占用预算，第一轮放不下就停止，不跨越它拼接更旧的轮次。
 - 选中的近期历史按时间顺序放入请求。即使近期历史都放不下，当前问题仍会发送，并保留已纳入预算的检索资料。裁剪不影响数据库和页面历史。
 
 ## Token 用量日志
